@@ -762,9 +762,12 @@ do
                 ExcludeLocal = (ExcludeLocal == nil) and true or ExcludeLocal
 
                 local PlayersList = {}
-                for _, Player in Players:GetPlayers() do
-                    if not ExcludeLocal or Player ~= LocalPlayer then
-                        table.insert(PlayersList, Player.Name)
+                local CurrentPlayers = Players and Players.GetPlayers(Players)
+                if CurrentPlayers then
+                    for _, Player in CurrentPlayers do
+                        if Player and (not ExcludeLocal or Player ~= LocalPlayer) then
+                            table.insert(PlayersList, Player.Name)
+                        end
                     end
                 end
 
@@ -5579,6 +5582,8 @@ local ProximityPromptService = GetService(game, "ProximityPromptService")
 local TextChatService = GetService(game, "TextChatService")
 local VirtualUser = GetService(game, "VirtualUser")
 local SoundService = GetService(game, "SoundService")
+local Lighting = GetService(game, "Lighting")
+local TweenService = GetService(game, "TweenService")
 
 local GetMouseLocation = UserInputService.GetMouseLocation
 
@@ -5692,6 +5697,8 @@ local RayNew = Ray.new
 
 local MathMin = math.min
 local MathMax = math.max
+local MathAbs = math.abs
+local MathSqrt = math.sqrt
 local MathCeil = math.ceil
 local MathFloor = math.floor
 local MathRandom = math.random
@@ -6305,6 +6312,7 @@ Events.Fall = IsCriminality and WaitForChild(Folders.Events, "__RZDONL") or Wait
 
 Events.MeleeRemote = WaitForChild(Folders.Events, "XMHH.2")
 Events.MeleeHit = WaitForChild(Folders.Events, "XMHH2.2")
+Events.MeleeEvent = Events.MeleeHit -- XMHH2.2 (dump Melee.luau:99-100, 2029)
 
 Events.RepMoveSound = WaitForChild(Folders.Events, "REPMVMNTSND")
 Events.BreathingSound = WaitForChild(Folders.Events, "BreathingSound")
@@ -6341,8 +6349,8 @@ local Font = { Faces = { Drawing = {} } }
 
 local Disabler = { Antis = {} }
 local Movement = {}
-local Visual = { Indicator = {}, Notification = {} }
-local Misc = { Map = {}, Weapon = {}, Camera = {}, Callback = {}, AntiAim = {} }
+local Visual = { Indicator = {}, Notification = {}, ReloadUntil = 0 }
+local Misc = { Map = {}, Weapon = {}, Camera = {}, Callback = {}, AntiAim = {}, Lighting = {} }
 local Desync = {}
 
 local ESP = { NextStep = 0 }
@@ -6485,6 +6493,7 @@ do -- Namespaces -> Utility
         local CategoryCache = {}
         local CategoryTTL = 0.2
         local LastCacheSweep = 0
+        local EmptyPriorities = {}
 
         Utility.Player.GetCategory = function(Player: Player, Priority: boolean)
             if not Player then return end
@@ -6495,32 +6504,26 @@ do -- Namespaces -> Utility
             local Now = OsClock()
             if Now - LastCacheSweep > 5 then LastCacheSweep = Now TableClear(CategoryCache) end
             local Cached = CategoryCache[PlayerName]
-            local Category
 
             if Cached and Now - Cached[2] <= CategoryTTL then
-                Category = Cached[1]
+                return Priority and Cached[3] or Cached[1]
+            end
+
+            local Enemies = Flags["Priority/Enemies"] or EmptyPriorities
+            local Friendlies = Flags["Priority/Friendlies"] or EmptyPriorities
+            local Category, PriorityCategory
+
+            if TableFind(Enemies, PlayerName) then
+                Category, PriorityCategory = "Enemies", "Enemy"
+            elseif TableFind(Friendlies, PlayerName) then
+                Category, PriorityCategory = "Friendlies", "Friendly"
             else
-                local Enemies = Flags["Priority/Enemies"] or {}
-                local Friendlies = Flags["Priority/Friendlies"] or {}
-
-                if TableFind(Enemies, PlayerName) then
-                    Category = "Enemies"
-                elseif TableFind(Friendlies, PlayerName) then
-                    Category = "Friendlies"
-                else
-                    Category = "Neutrals"
-                end
-
-                CategoryCache[PlayerName] = { Category, Now }
+                Category, PriorityCategory = "Neutrals", "Neutral"
             end
 
-            if Priority then
-                if Category == "Enemies" then return "Enemy"
-                elseif Category == "Friendlies" then return "Friendly"
-                else return "Neutral" end
-            end
+            CategoryCache[PlayerName] = { Category, Now, PriorityCategory }
 
-            return Category
+            return Priority and PriorityCategory or Category
         end
     end
 
@@ -6590,6 +6593,10 @@ do -- Namespaces -> Cache
                 Ammo = Ammo,
                 StoredAmmo = StoredAmmo
             }
+
+            if Misc.Weapon and Misc.Weapon.RefreshModifiers then
+                TaskSpawn(Misc.Weapon.RefreshModifiers)
+            end
         end
 
         Cache.LocalPlayer.RemoveTool = function()
@@ -6836,9 +6843,6 @@ do -- Namespaces -> Cache
 
                 if Child.Name == "Downed" then
                     PlayerCache.Downed = Child
-                    Utility.Connection.Add("Cache/Players/" .. UserId .. "/DownedChanged", Child:GetPropertyChangedSignal("Value"), function()
-                        --
-                    end)
                 elseif Child.Name == "RepWalkSpeed" then
                     PlayerCache.RepWalkSpeed = Child
                 elseif Child.Name == "Currents" then
@@ -6865,12 +6869,6 @@ do -- Namespaces -> Cache
                     Utility.Connection.Disconnect("Cache/Players/" .. UserId .. "/GrabbedChanged")
                 end
             end)
-
-            if PlayerCache.Downed then
-                Utility.Connection.Add("Cache/Players/" .. UserId .. "/DownedChanged", PlayerCache.Downed:GetPropertyChangedSignal("Value"), function()
-                    --
-                end)
-            end
 
             if PlayerCache.Grabbed then
                 Cache.Players.ListenGrabbed(UserId, PlayerCache.Grabbed)
@@ -7158,6 +7156,7 @@ do -- Namespaces -> Cache
                 Utility.Connection.Disconnect("Cache/Players/" .. UserId .. "/Character/ChildAdded")
                 Utility.Connection.Disconnect("Cache/Players/" .. UserId .. "/Character/ChildRemoved")
                 Utility.Connection.Disconnect("Cache/Players/" .. UserId .. "/Humanoid/Died")
+                Utility.Connection.Disconnect("Cache/Players/" .. UserId .. "/Humanoid/HealthChanged")
                 Utility.Connection.Disconnect("Cache/Players/" .. UserId .. "/CharStats/StatsAdded")
                 Utility.Connection.Disconnect("Cache/Players/" .. UserId .. "/CharStats/StatsRemoved")
                 Utility.Connection.Disconnect("Cache/Players/" .. UserId .. "/DownedChanged")
@@ -7179,6 +7178,12 @@ do -- Namespaces -> Cache
             PlayerCache.RootPart   = nil
             PlayerCache.Neck       = nil
             PlayerCache.HasDied    = nil
+
+            if not CharacterOnly then
+                Cache.Players.Caches[UserId] = nil
+                Ragebot.Enemies[UserId] = nil
+                Ragebot.Cache.Entries[UserId] = nil
+            end
         end
 
         Cache.Players.Clear = function()
@@ -7225,7 +7230,7 @@ do -- Namespaces -> Cache
                 Cache.Players.Remove(Player)
             end)
 
-            Utility.Loop.Add("Cache/Run", 0.1, function()
+            Utility.Loop.Add("Cache/Run", 0.5, function()
                 for _, Player in GetPlayers(Players) do
                     if not Player then continue end
                     if Player == LocalPlayer then continue end
@@ -7394,7 +7399,7 @@ do -- Namespaces -> Hook
                 if RagebotEnabled and RagebotCompensateAngles and Char ~= LocalPlayer.Character then
                     for UserId, EnemyData in Ragebot.Enemies do
                         if EnemyData.EnemyCache and EnemyData.EnemyCache.Character == Char then
-                            return Original(Char, Vector3Zero, Vector3Zero, Vector3Zero, false, false, IsCamSubject, ForceRep, IgnoreDB, CustomDT, true)
+                            return PCall(Original, Char, Vector3Zero, Vector3Zero, Vector3Zero, false, false, IsCamSubject, ForceRep, IgnoreDB, CustomDT, true)
                         end
                     end
                 end
@@ -7408,10 +7413,11 @@ do -- Namespaces -> Hook
                 if Flag_NeckEnabled then
                     NeckEnabled = true
 
-                    if Flag_NeckAngle ~= "Custom" then
-                        AimDirection = Vector3s[Flag_NeckAngle]
+                    if Flag_NeckAngle == "Custom" then
+                        local CustomAngle = Flag_NeckCustomAngle or 0
+                        AimDirection = Vector3New(0, MathSin(MathRad(CustomAngle)), MathCos(MathRad(CustomAngle)))
                     else
-                        AimDirection = Vector3New(0, MathSin(MathRad(Flag_NeckCustomAngle)), MathCos(MathRad(Flag_NeckCustomAngle)))
+                        AimDirection = Vector3s[Flag_NeckAngle] or Vector3Zero
                     end
                 end
 
@@ -7422,15 +7428,20 @@ do -- Namespaces -> Hook
                 if Flag_ArmsEnabled then
                     Origin = Vector3Zero
 
-                    if Flag_ArmsAngle ~= "Custom" then
-                        Hit = Vector3New(0, MathSin(MathRad(PitchAngles[Flag_ArmsAngle])), MathCos(MathRad(PitchAngles[Flag_ArmsAngle])))
+                    if Flag_ArmsAngle == "Custom" then
+                        local CustomAngle = Flag_ArmsCustomAngle or 0
+                        Hit = Vector3New(0, MathSin(MathRad(CustomAngle)), MathCos(MathRad(CustomAngle)))
+                    elseif Flag_ArmsAngle == "NaN" then
+                        Hit = Vector3s["NaN"]
                     else
-                        Hit = Vector3New(0, MathSin(MathRad(Flag_ArmsCustomAngle)), MathCos(MathRad(Flag_ArmsCustomAngle)))
+                        local AngleDeg = PitchAngles[Flag_ArmsAngle] or 0
+                        Hit = Vector3New(0, MathSin(MathRad(AngleDeg)), MathCos(MathRad(AngleDeg)))
                     end
                 end
             end
 
-            return Original(Char, Hit, Origin, AimDirection, NeckEnabled, ArmEnabled, IsCamSubject, ForceRep, IgnoreDB, CustomDT, DoInstant)
+            -- Game's DoTweak can error when LocalPlayer CharStats is temporarily nil (respawn); swallow so it doesn't spam
+            return PCall(Original, Char, Hit, Origin, AimDirection, NeckEnabled, ArmEnabled, IsCamSubject, ForceRep, IgnoreDB, CustomDT, DoInstant)
         end)
 
        	Hook.Function.Add(RenvGlobals.RagdollChar, function(Original, ...)
@@ -7465,46 +7476,148 @@ do -- Namespaces -> Hook
 
         if IsFunctionHooked(GetRawMetaTable(game).__namecall) then RestoreFunction(GetRawMetaTable(game).__namecall) end
 
+        local ReportEvent = Events.Report
+        local AntiExploitReportEvent = Events.AntiExploitReport
+        local HeadSizeReportEvent = Events.HeadSizeReport
+        local FallEvent = Events.Fall
+        local RepMoveSoundEvent = Events.RepMoveSound
+        local BreathingSoundEvent = Events.BreathingSound
+        local MoveRepEvent = Events.MoveRep
+        local HitEvent = Events.Hit
+
+        local ReportEvent = Events.Report
+        local AntiExploitReportEvent = Events.AntiExploitReport
+        local HeadSizeReportEvent = Events.HeadSizeReport
+        local FallEvent = Events.Fall
+        local RepMoveSoundEvent = Events.RepMoveSound
+        local BreathingSoundEvent = Events.BreathingSound
+        local MoveRepEvent = Events.MoveRep
+        local HitEvent = Events.Hit
+        local ShootEvent = Events.Shoot
+        local MeleeEvent = Events.MeleeEvent
+        local ReloadEvent = Events.Reload
+
         local NameCall; NameCall = HookMetaMethod(game, "__namecall", function(self, ...)
             if CheckCaller() then return NameCall(self, ...) end
 
             local Method = GetNameCallMethod()
-            local Arguments = {...}
 
             if Method == "FireServer" then
-                if self == Events.Report or self == Events.AntiExploitReport or self == Events.HeadSizeReport then return end
-                if self == Events.Fall and Flags["Misc/Local/NoFall/Enabled"] then return end
+                if self == ReportEvent or self == AntiExploitReportEvent or self == HeadSizeReportEvent then return end
 
-                if self == Events.RepMoveSound and Flags["Misc/Local/NoMoveSound/Enabled"] then return end
-
-                if self == Events.BreathingSound and Flags["Misc/Local/NoBreathingSound/Enabled"] then return end
-
-                if self == Events.MoveRep and Flags["Misc/Local/SpoofRepWalkSpeed/Enabled"] and Arguments[1] and Arguments[1][4] then
-                    Arguments[1][4] = Misc.GetSpoofRepWalkSpeed()
-
-                    return NameCall(self, TableUnpack(Arguments))
-                end
-
-                if self == Events.Hit then
+                if self == FallEvent then
+                    if Flags["Misc/Local/NoFall/Enabled"] then return end
+                elseif self == RepMoveSoundEvent then
+                    if Flags["Misc/Local/NoMoveSound/Enabled"] then return end
+                elseif self == BreathingSoundEvent then
+                    if Flags["Misc/Local/NoBreathingSound/Enabled"] then return end
+                elseif self == MoveRepEvent then
+                    if Flags["Misc/Local/SpoofRepWalkSpeed/Enabled"] then
+                        local Data = ...
+                        if Data and Data[4] then
+                            local Arguments = {...}
+                            Arguments[1][4] = Misc.GetSpoofRepWalkSpeed()
+                            return NameCall(self, TableUnpack(Arguments))
+                        end
+                    end
+                elseif self == HitEvent then
+                    local Arg1, Arg2, Arg3, Arg4, Arg5 = ...
+                    -- Forward before running any visual callback: nested Instance namecalls
+                    -- (Sound:Play etc.) would overwrite the active method and break dispatch.
+                    local Result = NameCall(self, ...)
                     if Flags["Visuals/Combat/HitSound/Enabled"] then TaskSpawn(Visual.PlaySound, "Hit") end
 
-                    if Flags["Visuals/Notify/Hit/Enabled"] and Arguments[2] and Arguments[5] then
-                        TaskSpawn(Visual.NotifyOnManualHit, Arguments[2], Arguments[5])
+                    if Flags["Visuals/Notify/Hit/Enabled"] and Arg2 and Arg5 then
+                        TaskSpawn(Visual.NotifyOnManualHit, Arg2, Arg5)
+                    end
+
+                    return Result
+                elseif self == ShootEvent then
+                    if Flags["Assist/Aimbot/Silent/Enabled"] then
+                        local Token, ShootCode, Tool, Action, Origin, Directions, BulletType, Extra = ...
+                        if Action == "FDS9I83" then
+                            local TargetPart = Aimbot.HitPart
+                            if TargetPart and TargetPart.Parent and TypeOf(Origin) == "Vector3" and Type(Directions) == "table" and #Directions > 0 then
+                                local TargetPosition = TargetPart.Position
+                                local Delta = TargetPosition - Origin
+                                if Delta.Magnitude > 0 then
+                                    local Direction = Delta.Unit
+                                    local Count = #Directions
+                                    local NewDirections = table.create(Count, Direction)
+                                    local Result = NameCall(self, Token, ShootCode, Tool, Action, Origin, NewDirections, BulletType, Extra)
+                                    if Flags["Assist/Aimbot/Silent/ForceHitRay"] then
+                                        local HitAction = IsCriminality and "🧈" or "🍯"
+                                        for i = 1, Count do
+                                            PCall(HitEvent.FireServer, HitEvent, HitAction, Tool, ShootCode, i, TargetPart, TargetPosition, -Direction, nil, nil, nil, nil)
+                                        end
+                                    end
+                                    return Result
+                                end
+                            end
+                        end
+                    end
+                elseif self == MeleeEvent then
+                    local Arg1, Arg2, Arg3, Arg4, Arg5, Arg6, Arg7, Arg8 = ...
+                    local Result = NameCall(self, ...)
+                    if (Flags["Visuals/Combat/HitSound/Enabled"] or Flags["Visuals/Notify/Hit/Enabled"]) and Arg4 == "2389ZFX34" then
+                        local HitPart = Arg8
+                        if HitPart and TypeOf(HitPart) == "Instance" and IsA(HitPart, "BasePart") then
+                            local HitCharacter = HitPart.Parent
+                            local HitPlayer = HitCharacter and GetPlayerFromCharacter(Players, HitCharacter)
+                            if HitPlayer then
+                                if Flags["Visuals/Combat/HitSound/Enabled"] then TaskSpawn(Visual.PlaySound, "Hit") end
+                                if Flags["Visuals/Notify/Hit/Enabled"] then
+                                    local Tool = Arg3
+                                    TaskSpawn(Visual.Notify, "Hit", HitPlayer.Name, Tool and Tool.Name, HitPart, nil, false)
+                                end
+                            end
+                        end
+                    end
+
+                    return Result
+                elseif self == ReloadEvent then
+                    local _, Action, Tool = ...
+                    -- Forward first: a nested namecall (e.g. Tool:FindFirstChild) before NameCall would
+                    -- overwrite the thread's namecall method and make the engine dispatch the wrong method.
+                    local Result = NameCall(self, ...)
+
+                    if Action == "STZNRD" then
+                        local ReloadTime = 1.5
+                        local LocalCache = Cache.LocalPlayer.Caches
+                        local ToolCache = LocalCache and LocalCache.Tool
+                        if ToolCache and ToolCache.Instance == Tool then
+                            local Config = ToolCache.Config
+                            if Type(Config) == "table" and Type(Config.ReloadTime) == "number" and Config.ReloadTime > 0 then
+                                ReloadTime = Config.ReloadTime
+                            end
+                        end
+                        Visual.ReloadUntil = OsClock() + ReloadTime
+                    elseif Action == "KLWE89U0" or Action == "CANZZELCULTUUUR" then
+                        Visual.ReloadUntil = 0
+                    end
+
+                    return Result
+                end
+
+                return NameCall(self, ...)
+            end
+
+            if Method == "InvokeServer" then
+                if Flags["Misc/Local/InstantLockpick/Enabled"] then
+                    local Arg1, UnlockTarget, LockType = ...
+                    local Parent = self.Parent
+                    if Parent ~= nil and Parent.Name == "Lockpick" and Arg1 == "S" then
+                        if LockType == "cr" then UnlockTarget = GetAttribute(UnlockTarget, "Id") end
+
+                        local ReceivedCode = NameCall(self, "S", UnlockTarget, LockType)
+                        if not ReceivedCode then return end
+
+                        NameCall(self, "D", UnlockTarget, LockType, ReceivedCode)
+                        return NameCall(self, "C")
                     end
                 end
-            elseif Method == "InvokeServer" then
-                if Flags["Misc/Local/InstantLockpick/Enabled"] and self.Parent ~= nil and self.Parent.Name == "Lockpick" and Arguments[1] == "S" then
-                    local UnlockTarget = Arguments[2]
-                    local LockType = Arguments[3]
 
-                    if LockType == "cr" then UnlockTarget = GetAttribute(UnlockTarget, "Id") end
-
-                    local ReceivedCode = NameCall(self, "S", UnlockTarget, LockType)
-                    if not ReceivedCode then return end
-
-                    NameCall(self, "D", UnlockTarget, LockType, ReceivedCode)
-                    return NameCall(self, "C")
-                end
+                return NameCall(self, ...)
             end
 
             return NameCall(self, ...)
@@ -7638,6 +7751,16 @@ do -- Namespaces -> Disabler
 end
 
 do -- Namespaces -> Movement
+    local function ApplyHumanoidFlags(Humanoid: Humanoid, Flag_SpeedHack: boolean, Flag_Speed: number, Flag_JumpPower: boolean, Flag_Power: number)
+        if Flag_SpeedHack and Flag_Speed and Humanoid.WalkSpeed ~= Flag_Speed then
+            Humanoid.WalkSpeed = Flag_Speed
+        end
+
+        if Flag_JumpPower and Flag_Power and Humanoid.JumpPower ~= Flag_Power then
+            Humanoid.JumpPower = Flag_Power
+        end
+    end
+
     Movement.Humanoid = function(Humanoid: Humanoid)
         if not Humanoid then return end
 
@@ -7647,13 +7770,7 @@ do -- Namespaces -> Movement
         local Flag_JumpPower = Flags["Misc/Movement/JumpPower/Enabled"] and Flags["Misc/Movement/JumpPower/Keybind"].Toggled
         local Flag_Power = Flags["Misc/Movement/JumpPower/Power"]
 
-        if Flag_SpeedHack and Flag_Speed and Humanoid.WalkSpeed ~= Flag_Speed then
-            Humanoid.WalkSpeed = Flag_Speed
-        end
-
-        if Flag_JumpPower and Flag_Power and Humanoid.JumpPower ~= Flag_Power then
-            Humanoid.JumpPower = Flag_Power
-        end
+        ApplyHumanoidFlags(Humanoid, Flag_SpeedHack, Flag_Speed, Flag_JumpPower, Flag_Power)
     end
 
     Movement.Noclip = function(Parts: table)
@@ -7666,6 +7783,126 @@ do -- Namespaces -> Movement
         end
     end
 
+    local FlyState = {
+        RootPart = nil,
+        Position = nil,
+    }
+
+    local KeyForward = Enum.KeyCode.W
+    local KeyBackward = Enum.KeyCode.S
+    local KeyLeft = Enum.KeyCode.A
+    local KeyRight = Enum.KeyCode.D
+    local KeyUp = Enum.KeyCode.Space
+    local KeyDown1 = Enum.KeyCode.LeftControl
+    local KeyDown2 = Enum.KeyCode.RightControl
+
+    Movement.Flyhack = function(DeltaTime: number, LocalHumanoid: Humanoid, LocalRootPart: BasePart): boolean
+        local Flag_Flyhack = Flags["Misc/Movement/Flyhack/Enabled"] and Flags["Misc/Movement/Flyhack/Keybind"] and Flags["Misc/Movement/Flyhack/Keybind"].Toggled
+        if not Flag_Flyhack or LocalHumanoid.Health <= 0 or LocalHumanoid.SeatPart or LocalHumanoid.PlatformStand then
+            FlyState.RootPart = nil
+            FlyState.Position = nil
+            return false
+        end
+
+        if FlyState.RootPart ~= LocalRootPart or not FlyState.Position then
+            FlyState.RootPart = LocalRootPart
+            FlyState.Position = LocalRootPart.Position
+        end
+
+        local InputDirection = Vector3Zero
+
+        if not UserInputService:GetFocusedTextBox() then
+            local Camera = Workspace.CurrentCamera
+            if Camera then
+                local CameraCFrame = Camera.CFrame
+                local ForwardPressed = UserInputService:IsKeyDown(KeyForward)
+                local BackwardPressed = UserInputService:IsKeyDown(KeyBackward)
+                local LeftPressed = UserInputService:IsKeyDown(KeyLeft)
+                local RightPressed = UserInputService:IsKeyDown(KeyRight)
+
+                if ForwardPressed or BackwardPressed or LeftPressed or RightPressed then
+                    local CameraLookVector = CameraCFrame.LookVector
+                    local CameraRightVector = CameraCFrame.RightVector
+                    local HorizontalRight = Vector3New(CameraRightVector.X, 0, CameraRightVector.Z)
+                    if HorizontalRight.Magnitude > 0 then
+                        HorizontalRight = HorizontalRight.Unit
+                    end
+
+                    if ForwardPressed then InputDirection += CameraLookVector end
+                    if BackwardPressed then InputDirection -= CameraLookVector end
+                    if RightPressed then InputDirection += HorizontalRight end
+                    if LeftPressed then InputDirection -= HorizontalRight end
+                else
+                    local MoveDirection = LocalHumanoid.MoveDirection
+                    if MoveDirection.Magnitude > 0.01 then
+                        InputDirection += MoveDirection
+                    end
+                end
+            end
+
+            if UserInputService:IsKeyDown(KeyUp) then
+                InputDirection += Vector3s.Up
+            end
+
+            if UserInputService:IsKeyDown(KeyDown1) or UserInputService:IsKeyDown(KeyDown2) then
+                InputDirection -= Vector3s.Up
+            end
+        end
+
+        if InputDirection.Magnitude > 1 then
+            InputDirection = InputDirection.Unit
+        end
+
+        local RootCFrame = LocalRootPart.CFrame
+        if (RootCFrame.Position - FlyState.Position).Magnitude > 30 then
+            FlyState.Position = RootCFrame.Position
+        end
+
+        local Flag_Speed = Flags["Misc/Movement/Flyhack/Studs"] or 45
+        local SafeDeltaTime = MathClamp(DeltaTime or 0, 0, 0.1)
+
+        if Flag_Speed > 0 and InputDirection.Magnitude > 0 then
+            FlyState.Position += InputDirection * Flag_Speed * SafeDeltaTime
+        end
+
+        LocalRootPart.CFrame = CFrameNew(FlyState.Position) * (RootCFrame - RootCFrame.Position)
+        LocalRootPart.AssemblyLinearVelocity = Vector3Zero
+
+        return true
+    end
+
+    Movement.QuickStop = function(LocalHumanoid: Humanoid, LocalRootPart: BasePart)
+        if not Flags["Misc/Movement/QuickStop/Enabled"] then return end
+        if LocalHumanoid.Health <= 0 or LocalHumanoid.SeatPart or LocalHumanoid.PlatformStand then return end
+        if LocalHumanoid.MoveDirection.Magnitude > 0.05 then return end
+
+        local Velocity = LocalRootPart.AssemblyLinearVelocity
+        if Velocity.X ~= 0 or Velocity.Z ~= 0 then
+            LocalRootPart.AssemblyLinearVelocity = Vector3New(0, Velocity.Y, 0)
+        end
+    end
+
+    Movement.OmniSprint = function(LocalHumanoid: Humanoid, LocalRootPart: BasePart)
+        if not Flags["Misc/Movement/OmniSprint/Enabled"] then return end
+        if Flags["Misc/AntiAim/Character/Enabled"] then return end
+        if LocalHumanoid.Health <= 0 or LocalHumanoid.SeatPart or LocalHumanoid.PlatformStand then return end
+
+        local MoveDirection = LocalHumanoid.MoveDirection
+        local HorizontalDirection = Vector3New(MoveDirection.X, 0, MoveDirection.Z)
+        if HorizontalDirection.Magnitude < 0.05 then return end
+
+        HorizontalDirection = HorizontalDirection.Unit
+        local RootPosition = LocalRootPart.Position
+        local TargetCFrame = CFrameLookAt(RootPosition, RootPosition + HorizontalDirection)
+
+        LocalRootPart.CFrame = TargetCFrame
+
+        local BodyGyro = LocalRootPart:FindFirstChildOfClass("BodyGyro")
+        if BodyGyro then
+            BodyGyro.CFrame = TargetCFrame
+        end
+    end
+
     Movement.Stepped = function()
         if not Flags["Misc/Movement/Noclip/Enabled"] or not Flags["Misc/Movement/Noclip/Keybind"].Toggled then return end
 
@@ -7675,10 +7912,14 @@ do -- Namespaces -> Movement
         local LocalParts = LocalCache.Parts
         if not LocalParts then return end
 
-        Movement.Noclip(LocalParts)
+        for _, Part in LocalParts do
+            if Part and Part.CanCollide then
+                Part.CanCollide = false
+            end
+        end
     end
 
-    Movement.RenderStepped = function()
+    Movement.RenderStepped = function(DeltaTime: number)
         local LocalCache = Cache.LocalPlayer.Caches
         if not LocalCache then return end
 
@@ -7686,6 +7927,18 @@ do -- Namespaces -> Movement
         if not LocalHumanoid then return end
 
         Movement.Humanoid(LocalHumanoid)
+
+        local LocalRootPart = LocalCache.RootPart
+        if not LocalRootPart then
+            FlyState.RootPart = nil
+            FlyState.Position = nil
+            return
+        end
+
+        if Movement.Flyhack(DeltaTime, LocalHumanoid, LocalRootPart) then return end
+
+        Movement.QuickStop(LocalHumanoid, LocalRootPart)
+        Movement.OmniSprint(LocalHumanoid, LocalRootPart)
     end
 
     Movement.Init = function()
@@ -7698,15 +7951,20 @@ do -- Namespaces -> Visual
 
     do -- Namespaces -> Visual -> Indicator
         local IndicatorOrder = {}
+        local ActiveFlags = { Ammo = false, Target = false, Reload = false }
+        local IndicatorTexts = {}
+        local IndicatorEntries = {
+            { Text = "", Color = nil },
+            { Text = "", Color = nil },
+            { Text = "", Color = nil },
+        }
 
         Visual.Indicator.GetText = function(Ammo: number, StoredAmmo: number, ReloadRemain: number, ShowAmmo: boolean, AmmoColor: Color3, ShowTarget: boolean, TargetColor: Color3, ShowReload: boolean, ReloadColor: Color3)
             local Target = Targeting.Target
 
-            local ActiveFlags = {
-                Ammo = ShowAmmo and Ammo ~= nil and StoredAmmo ~= nil,
-                Target = ShowTarget and Target ~= nil,
-                Reload = ShowReload and ReloadRemain > 0,
-            }
+            ActiveFlags.Ammo = ShowAmmo and Ammo ~= nil and StoredAmmo ~= nil
+            ActiveFlags.Target = ShowTarget and Target ~= nil
+            ActiveFlags.Reload = ShowReload and ReloadRemain > 0
 
             for Index = #IndicatorOrder, 1, -1 do
                 if not ActiveFlags[IndicatorOrder[Index]] then
@@ -7726,29 +7984,33 @@ do -- Namespaces -> Visual
                 end
             end
 
-            local IndicatorTexts = {}
-
+            local Count = 0
             for _, Slot in IndicatorOrder do
                 if Slot == "Ammo" then
-                    TableInsert(IndicatorTexts, {
-                        Text = ToString(Ammo) .. "/" .. ToString(StoredAmmo),
-                        Color = AmmoColor,
-                    })
+                    Count += 1
+                    local Entry = IndicatorEntries[Count]
+                    Entry.Text = ToString(Ammo) .. "/" .. ToString(StoredAmmo)
+                    Entry.Color = AmmoColor
+                    IndicatorTexts[Count] = Entry
 
                 elseif Slot == "Target" and Target then
-                    local TargetName = Target.Name
-
-                    TableInsert(IndicatorTexts, {
-                        Text = "@" .. TargetName,
-                        Color = TargetColor,
-                    })
+                    Count += 1
+                    local Entry = IndicatorEntries[Count]
+                    Entry.Text = "@" .. Target.Name
+                    Entry.Color = TargetColor
+                    IndicatorTexts[Count] = Entry
 
                 elseif Slot == "Reload" and ReloadRemain > 0 then
-                    TableInsert(IndicatorTexts, {
-                        Text = "(" .. ToString(ReloadRemain) .. ") Reload",
-                        Color = ReloadColor,
-                    })
+                    Count += 1
+                    local Entry = IndicatorEntries[Count]
+                    Entry.Text = "(" .. ToString(ReloadRemain) .. ") Reload"
+                    Entry.Color = ReloadColor
+                    IndicatorTexts[Count] = Entry
                 end
+            end
+
+            for Index = Count + 1, 3 do
+                IndicatorTexts[Index] = nil
             end
 
             return IndicatorTexts
@@ -7789,15 +8051,23 @@ do -- Namespaces -> Visual
             })
 
             local CreateTime = OsClock()
+            local TextBounds = DrawingObject.TextBounds
 
             TableInsert(Notifications, {
                 DrawingObject = DrawingObject,
                 CreateTime = CreateTime,
                 ExitTime = CreateTime + Lifetime,
+                BoundsX = TextBounds.X,
+                BoundsY = TextBounds.Y,
+                LastX = nil,
+                LastY = nil,
+                LastTransparency = nil,
             })
         end
 
         Visual.Notification.Render = function()
+            if #Notifications == 0 then return end
+
             local CurrentTime = OsClock()
 
             for Index = #Notifications, 1, -1 do
@@ -7813,23 +8083,35 @@ do -- Namespaces -> Visual
             for _, Notification in Notifications do
                 local DrawingObject = Notification.DrawingObject
 
-                local SlideProgress = MathMin((CurrentTime - Notification.CreateTime) / EntryAnimDuration, 1)
-                local SlideEased = Utility.Easing.EaseOutExpo(SlideProgress)
-
-                local EndX = 10
-                local StartX = -(DrawingObject.TextBounds.X)
-                local CurrentX = StartX + (EndX - StartX) * SlideEased
+                local SlideProgress = (CurrentTime - Notification.CreateTime) / EntryAnimDuration
+                local CurrentX
+                if SlideProgress >= 1 then
+                    CurrentX = 10
+                else
+                    local SlideEased = Utility.Easing.EaseOutExpo(SlideProgress)
+                    local StartX = -Notification.BoundsX
+                    CurrentX = StartX + (10 - StartX) * SlideEased
+                end
 
                 local Remaining = Notification.ExitTime - CurrentTime
                 local Alpha = Remaining < ExitFadeDuration and Utility.Easing.EaseOutQuad(Remaining / ExitFadeDuration) or 1
 
-                DrawingObject.Position = Vector2New(CurrentX, CurrentY)
-                DrawingObject.Transparency = Alpha
+                if Notification.LastX ~= CurrentX or Notification.LastY ~= CurrentY then
+                    DrawingObject.Position = Vector2New(CurrentX, CurrentY)
+                    Notification.LastX = CurrentX
+                    Notification.LastY = CurrentY
+                end
+                if Notification.LastTransparency ~= Alpha then
+                    DrawingObject.Transparency = Alpha
+                    Notification.LastTransparency = Alpha
+                end
 
-                CurrentY = CurrentY + DrawingObject.TextBounds.Y + NotifyPaddingY
+                CurrentY = CurrentY + Notification.BoundsY + NotifyPaddingY
             end
         end
     end
+
+    local FadeTweenInfo = TweenInfo.new(0.55, Enum.EasingStyle.Linear)
 
     Visual.Tracer = function(Origin: Vector3, HitPosition: Vector3, Lifetime: number, Color: Color3, Thickness: number)
         if not Origin or not HitPosition then return end
@@ -7862,11 +8144,9 @@ do -- Namespaces -> Visual
         Adorn.Parent = Part
 
         TaskDelay(Lifetime, function()
-            for i = 0, 1, 0.03 do
-                Adorn.Transparency = i
-                TaskWait()
-            end
-
+            local Tween = TweenService:Create(Adorn, FadeTweenInfo, { Transparency = 1 })
+            Tween:Play()
+            Tween.Completed:Wait()
             Destroy(Part)
         end)
     end
@@ -7888,14 +8168,14 @@ do -- Namespaces -> Visual
         Part.Parent = Workspace
 
         TaskDelay(Lifetime, function()
-            for i = 0, 1, 0.03 do
-                Part.Transparency = i
-                TaskWait()
-            end
-
+            local Tween = TweenService:Create(Part, FadeTweenInfo, { Transparency = 1 })
+            Tween:Play()
+            Tween.Completed:Wait()
             Destroy(Part)
         end)
     end
+
+    local LastFovFieldOfView, LastFovCameraFov, LastFovDynamic, LastFovRadius, LastFovNumSides
 
     Visual.FovCircle = function(FieldOfView: number, Dynamic: boolean, Color: Color3, Thickness: number)
         if not FieldOfView then return end
@@ -7905,20 +8185,31 @@ do -- Namespaces -> Visual
         local Camera = Workspace.CurrentCamera
         if not Camera then return end
 
-        local Scale = 4.0
+        local CameraFov = Dynamic and Camera.FieldOfView or 0
+        local FovRadius, NumSides = LastFovRadius, LastFovNumSides
 
-        if Dynamic then
-            local FovRadians = MathRad(Camera.FieldOfView)
+        if FieldOfView ~= LastFovFieldOfView or Dynamic ~= LastFovDynamic or (Dynamic and CameraFov ~= LastFovCameraFov) then
+            local Scale = 4.0
 
-            if FovRadians <= 0 then
-                Scale = 4.0
-            else
-                Scale = (1 / MathTan(FovRadians * 0.5)) * 4.0
+            if Dynamic then
+                local FovRadians = MathRad(CameraFov)
+
+                if FovRadians <= 0 then
+                    Scale = 4.0
+                else
+                    Scale = (1 / MathTan(FovRadians * 0.5)) * 4.0
+                end
             end
-        end
 
-        local FovRadius = FieldOfView * Scale
-        local NumSides = MathClamp(MathFloor(MathPi * FovRadius), 16, 96)
+            FovRadius = FieldOfView * Scale
+            NumSides = MathClamp(MathFloor(MathPi * FovRadius), 16, 96)
+
+            LastFovFieldOfView = FieldOfView
+            LastFovCameraFov = CameraFov
+            LastFovDynamic = Dynamic
+            LastFovRadius = FovRadius
+            LastFovNumSides = NumSides
+        end
 
         DrawingCircle(MousePos, FovRadius, Color, 1, NumSides, Thickness)
     end
@@ -7958,13 +8249,21 @@ do -- Namespaces -> Visual
     end
 
     Visual.PlaySound = function(Type: string)
-        local Prefix = Type == "Hit" and "Visuals/Combat/HitSound/" or "Visuals/Combat/KillSound/"
-        if not Flags[Prefix .. "Enabled"] then return end
+        local SoundName, Volume
+        if Type == "Hit" then
+            if not Flags["Visuals/Combat/HitSound/Enabled"] then return end
+            SoundName = Flags["Visuals/Combat/HitSound/Sound"]
+            Volume = Flags["Visuals/Combat/HitSound/Volume"]
+        else
+            if not Flags["Visuals/Combat/KillSound/Enabled"] then return end
+            SoundName = Flags["Visuals/Combat/KillSound/Sound"]
+            Volume = Flags["Visuals/Combat/KillSound/Volume"]
+        end
 
-        local Sound = Cache.Sound.Sounds[Flags[Prefix .. "Sound"]]
+        local Sound = Cache.Sound.Sounds[SoundName]
         if not Sound then return end
 
-        Sound.Volume = Flags[Prefix .. "Volume"]
+        Sound.Volume = Volume
         Sound:Play()
     end
 
@@ -8092,6 +8391,27 @@ do -- Namespaces -> Visual
         end
     end
 
+    local OriginalClockTime = nil
+
+    Visual.LightingStepped = function()
+        if Flags["Visuals/Lighting/ClockTime/Enabled"] then
+            if OriginalClockTime == nil then
+                OriginalClockTime = Lighting.ClockTime
+            end
+
+            local ClockTime = Flags["Visuals/Lighting/ClockTime/Time"]
+            if Type(ClockTime) ~= "number" then ClockTime = 12 end
+            ClockTime = MathClamp(ClockTime, 0, 24)
+
+            if Lighting.ClockTime ~= ClockTime then
+                Lighting.ClockTime = ClockTime
+            end
+        elseif OriginalClockTime ~= nil then
+            Lighting.ClockTime = OriginalClockTime
+            OriginalClockTime = nil
+        end
+    end
+
     Visual.Init = function()
         Visual.Clear()
 
@@ -8146,7 +8466,18 @@ do -- Namespaces -> Visual
                     StoredAmmo = LocalToolCache.StoredAmmo
                 end
 
-                Visual.Indicator.Render(IndicatorPos, Ammo and Ammo.Value, StoredAmmo and StoredAmmo.Value, 0, Flag_Ammo, Flag_AmmoColor, Flag_Target, Flag_TargetColor, Flag_Reload, Flag_ReloadColor)
+                local ReloadRemain = 0
+                if Visual.ReloadUntil and Visual.ReloadUntil > 0 then
+                    ReloadRemain = Visual.ReloadUntil - OsClock()
+                    if ReloadRemain <= 0 then
+                        ReloadRemain = 0
+                        Visual.ReloadUntil = 0
+                    else
+                        ReloadRemain = MathCeil(ReloadRemain)
+                    end
+                end
+
+                Visual.Indicator.Render(IndicatorPos, Ammo and Ammo.Value, StoredAmmo and StoredAmmo.Value, ReloadRemain, Flag_Ammo, Flag_AmmoColor, Flag_Target, Flag_TargetColor, Flag_Reload, Flag_ReloadColor)
             end
 
             if Flags["Visuals/Notify/Enabled"] then
@@ -8157,6 +8488,8 @@ do -- Namespaces -> Visual
 
         --
 
+        Utility.Connection.Add("Visual/Lighting/ClockTime", Stepped, Visual.LightingStepped)
+
     end
 end
 
@@ -8165,6 +8498,9 @@ do -- Namespaces -> Misc
         local LastResumeCheck = 0
 
         Misc.Map.Resume = function()
+            local Flag_Underground = Flags["Misc/Local/Underground/Enabled"]
+            if Flag_Underground == false then return end
+
             local Now = OsClock()
             if Now - LastResumeCheck < 0.25 then return end
             LastResumeCheck = Now
@@ -8212,6 +8548,137 @@ do -- Namespaces -> Misc
                 end)
             end
         end
+
+        -- GunClient getSPRD() (Gun.luau:2114-2138) computes spread via CFrame.Angles(random)
+        -- and AutoDue uses Interval(rate) (Gun.luau:3469-3477). Both are local closures, so
+        -- hook them by GC scan on toggle/tool change only, same pattern as Recoil above.
+        local SpreadRecords = {}
+        local FireRateRecords = {}
+        local LastSpreadTool = nil
+        local LastFireRateTool = nil
+
+        local function RestoreRecords(Records: table)
+            for i = #Records, 1, -1 do
+                local Record = Records[i]
+                if IsFunctionHooked(Record.Ref) then RestoreFunction(Record.Ref) end
+                Records[i] = nil
+            end
+        end
+
+        local function FindSpreadFunctions()
+            local Matches = {}
+            local Success, Functions = PCall(FilterGc, "function", { IgnoreExecutor = false })
+            if not Success or not Functions then return Matches end
+
+            for _, Function in Functions do
+                if Type(Function) ~= "function" then continue end
+
+                local Info = GetInfo(Function)
+                local Name = Info and Info.name
+                local Match = Name == "getSPRD"
+
+                if not Match then
+                    local ConstantsOk, Constants = PCall(GetConstants, Function)
+                    if ConstantsOk and Constants and TableFind(Constants, "SpreadReductionP") and TableFind(Constants, "LaserAccuracy") then
+                        Match = true
+                    end
+                end
+
+                if Match then Matches[#Matches + 1] = Function end
+            end
+
+            return Matches
+        end
+
+        local function FindFireRateTables()
+            local Matches = {}
+            local Success, Tables = PCall(FilterGc, "table", { IgnoreExecutor = false, Keys = { "Interval", "AutoDue", "Wait", "Begin" } })
+            if not Success or not Tables then return Matches end
+
+            for _, Table in Tables do
+                if Type(Table) ~= "table" then continue end
+                if Type(RawGet(Table, "Interval")) ~= "function" or Type(RawGet(Table, "AutoDue")) ~= "function" then continue end
+                Matches[#Matches + 1] = Table
+            end
+
+            return Matches
+        end
+
+        Misc.Weapon.SetSpread = function(Enabled: boolean, Percent: number)
+            if not Enabled then
+                RestoreRecords(SpreadRecords)
+                LastSpreadTool = nil
+                return
+            end
+
+            local LocalCache = Cache.LocalPlayer.Caches
+            local Tool = LocalCache and LocalCache.Tool and LocalCache.Tool.Instance
+
+            if Tool and Tool == LastSpreadTool and #SpreadRecords > 0 then return end
+
+            local Added = 0
+            for _, Function in FindSpreadFunctions() do
+                if IsFunctionHooked(Function) then continue end
+
+                local Original ; Original = HookFunction(Function, function(p287, p288)
+                    local OriginalDirection = Original(p287, p288)
+                    local ReducePercent = Flags["Assist/Modifiers/Spread/Percent"] or 0
+                    local Factor = MathClamp(1 - ReducePercent / 100, 0, 1)
+
+                    if Factor >= 1 then return OriginalDirection end
+
+                    local Delta = p288 - p287
+                    if Delta.Magnitude <= 0 then return OriginalDirection end
+
+                    local BaseDirection = Delta.Unit
+                    local NewDirection = BaseDirection + (OriginalDirection - BaseDirection) * Factor
+                    if NewDirection.Magnitude <= 0 then return BaseDirection end
+
+                    return NewDirection.Unit
+                end)
+
+                SpreadRecords[#SpreadRecords + 1] = { Ref = Function, Original = Original }
+                Added += 1
+            end
+
+            if Added > 0 then LastSpreadTool = Tool end
+        end
+
+        Misc.Weapon.SetFireRate = function(Enabled: boolean, Percent: number)
+            if not Enabled then
+                RestoreRecords(FireRateRecords)
+                LastFireRateTool = nil
+                return
+            end
+
+            local LocalCache = Cache.LocalPlayer.Caches
+            local Tool = LocalCache and LocalCache.Tool and LocalCache.Tool.Instance
+
+            if Tool and Tool == LastFireRateTool and #FireRateRecords > 0 then return end
+
+            local Added = 0
+            for _, Table in FindFireRateTables() do
+                local Interval = RawGet(Table, "Interval")
+                if Type(Interval) ~= "function" or IsFunctionHooked(Interval) then continue end
+
+                local Original ; Original = HookFunction(Interval, function(Rate: number, Multiplier: number)
+                    local BoostPercent = Flags["Assist/Modifiers/FireRate/Percent"] or 0
+                    local Factor = 1 + MathClamp(BoostPercent, 0, 100) / 100
+
+                    return Original(Rate * Factor, Multiplier)
+                end)
+
+                FireRateRecords[#FireRateRecords + 1] = { Ref = Interval, Original = Original }
+                Added += 1
+            end
+
+            if Added > 0 then LastFireRateTool = Tool end
+        end
+
+        Misc.Weapon.RefreshModifiers = function()
+            if Flags["Assist/Modifiers/Spread/Enabled"] and Misc.Callback.Spread then Misc.Callback.Spread() end
+            if Flags["Assist/Modifiers/FireRate/Enabled"] and Misc.Callback.FireRate then Misc.Callback.FireRate() end
+        end
     end
 
     do -- Namespaces -> Misc -> Callback
@@ -8220,6 +8687,20 @@ do -- Namespaces -> Misc
             local ReducePercent = Flags["Assist/Modifiers/Recoil/Percent"]
 
             Misc.Weapon.SetRecoil(RecoilEnabled, ReducePercent)
+        end
+
+        Misc.Callback.Spread = function()
+            local SpreadEnabled = Flags["Assist/Modifiers/Spread/Enabled"]
+            local ReducePercent = Flags["Assist/Modifiers/Spread/Percent"]
+
+            Misc.Weapon.SetSpread(SpreadEnabled, ReducePercent)
+        end
+
+        Misc.Callback.FireRate = function()
+            local FireRateEnabled = Flags["Assist/Modifiers/FireRate/Enabled"]
+            local BoostPercent = Flags["Assist/Modifiers/FireRate/Percent"]
+
+            Misc.Weapon.SetFireRate(FireRateEnabled, BoostPercent)
         end
 
         Misc.Callback.SetChatVisible = function()
@@ -8379,13 +8860,87 @@ do -- Namespaces -> Misc
             )
         end
 
+        local NoShakeCFrame = nil
+        local FreeLookRotation = nil
+        local FreeLookRoot = nil
+
+        Misc.Camera.NoShakeCapture = function()
+            if not Flags["Misc/Camera/NoCameraShake/Enabled"] then
+                NoShakeCFrame = nil
+                return
+            end
+
+            local Camera = Workspace.CurrentCamera
+            if not Camera then return end
+
+            NoShakeCFrame = Camera.CFrame
+        end
+
+        Misc.Camera.NoShakeApply = function()
+            if not Flags["Misc/Camera/NoCameraShake/Enabled"] then
+                NoShakeCFrame = nil
+                return
+            end
+
+            local Camera = Workspace.CurrentCamera
+            if not Camera or not NoShakeCFrame then return end
+
+            Camera.CFrame = NoShakeCFrame
+        end
+
+        Misc.Camera.FreeLook = function()
+            local Flag_FreeLook = Flags["Misc/Camera/FreeLook/Enabled"] and Flags["Misc/Camera/FreeLook/Keybind"] and Flags["Misc/Camera/FreeLook/Keybind"].Toggled
+            if not Flag_FreeLook or Flags["Misc/AntiAim/Character/Enabled"] then
+                FreeLookRotation = nil
+                FreeLookRoot = nil
+                return
+            end
+
+            local LocalCache = Cache.LocalPlayer.Caches
+            if not LocalCache then
+                FreeLookRotation = nil
+                FreeLookRoot = nil
+                return
+            end
+
+            local LocalHumanoid = LocalCache.Humanoid
+            local LocalRootPart = LocalCache.RootPart
+            if not LocalHumanoid or not LocalRootPart or LocalHumanoid.Health <= 0 or LocalHumanoid.SeatPart or LocalHumanoid.PlatformStand then return end
+
+            if FreeLookRoot ~= LocalRootPart or not FreeLookRotation then
+                local RootCFrame = LocalRootPart.CFrame
+                FreeLookRoot = LocalRootPart
+                FreeLookRotation = RootCFrame - RootCFrame.Position
+            end
+
+            local RootPosition = LocalRootPart.Position
+            local TargetCFrame = CFrameNew(RootPosition) * FreeLookRotation
+            LocalRootPart.CFrame = TargetCFrame
+
+            local BodyGyro = LocalRootPart:FindFirstChildOfClass("BodyGyro")
+            if BodyGyro then
+                BodyGyro.CFrame = TargetCFrame
+            end
+        end
+
         Misc.Camera.RenderStepped = function()
+            Misc.Camera.FreeLook()
+
             if not (Flags["Misc/Camera/FieldOfView/Enabled"] or (Flags["Misc/Camera/Zoom/Enabled"] and Flags["Misc/Camera/Zoom/Keybind"].Toggled)) then return end
 
             local Camera = Workspace.CurrentCamera
             if not Camera then return end
 
-            Misc.Camera.FieldOfView(Camera)
+            local TargetFov
+            if Flag_Zoom then
+                TargetFov = Flags["Misc/Camera/Zoom/Fov"]
+            elseif Flag_FieldOfView then
+                TargetFov = Flags["Misc/Camera/FieldOfView/Fov"]
+            end
+
+            if TargetFov and Camera.FieldOfView ~= TargetFov then
+                Camera.FieldOfView = TargetFov
+            end
         end
 
         Misc.Camera.BindToRenderStep = function()
@@ -8394,7 +8949,22 @@ do -- Namespaces -> Misc
             local Camera = Workspace.CurrentCamera
             if not Camera then return end
 
-            Misc.Camera.AspectRatio(Camera)
+            local Flag_RatioX = Flags["Misc/Camera/AspectRatio/Fov/X"]
+            if not Flag_RatioX then return end
+
+            local Flag_RatioY = Flags["Misc/Camera/AspectRatio/Fov/Y"]
+            if not Flag_RatioY then return end
+
+            local RatioX = Flag_RatioX / 100
+            local RatioY = Flag_RatioY / 100
+            local X, Y, Z, R00, R01, R02, R10, R11, R12, R20, R21, R22 = Camera.CFrame:GetComponents()
+
+            Camera.CFrame = CFrameNew(
+                X, Y, Z,
+                R00 * RatioX, R01 * RatioY, R02,
+                R10, R11 * RatioY, R12,
+                R20 * RatioX, R21 * RatioY, R22
+            )
         end
     end
 
@@ -8438,11 +9008,22 @@ do -- Namespaces -> Misc
             local Flag_Angle = Flags["Misc/AntiAim/Character/Angle"]
             local Flag_CustomAngle = Flags["Misc/AntiAim/Character/Angle/Custom"]
 
-            local YawAngle = YawAngles[Flag_Angle]
+            local YawAngle
+            if Flag_Angle == "Custom" then
+                YawAngle = Flag_CustomAngle or 0
+            elseif Flag_Angle == "NaN" then
+                YawAngle = 0
+            else
+                YawAngle = YawAngles[Flag_Angle] or 0
+            end
 
             local CameraLookVector = CurrentCamera.CFrame.LookVector
             CameraLookVector = Vector3New(CameraLookVector.X, 0, CameraLookVector.Z)
-            CameraLookVector = CameraLookVector.Unit
+            if CameraLookVector.Magnitude > 0 then
+                CameraLookVector = CameraLookVector.Unit
+            else
+                CameraLookVector = Vector3s.Forward
+            end
 
             --
 
@@ -8451,6 +9032,35 @@ do -- Namespaces -> Misc
 
         Misc.AntiAim.Init = function()
             Utility.Connection.Add("Misc/AntiAim/RenderStepped", RenderStepped, Misc.AntiAim.RenderStepped)
+        end
+    end
+
+    do -- Namespaces -> Misc -> Lighting
+        local OriginalClockTime = nil
+        local AppliedClockTime = false
+
+        Misc.Lighting.ClockTime = function()
+            local Flag_Enabled = Flags["Visuals/Lighting/ClockTime/Enabled"]
+            if Flag_Enabled then
+                local Flag_Time = Flags["Visuals/Lighting/ClockTime/Time"]
+                if Flag_Time then
+                    if not AppliedClockTime then
+                        OriginalClockTime = Lighting.ClockTime
+                        AppliedClockTime = true
+                    end
+
+                    if Lighting.ClockTime ~= Flag_Time then
+                        Lighting.ClockTime = Flag_Time
+                    end
+                end
+            elseif AppliedClockTime then
+                if OriginalClockTime then
+                    Lighting.ClockTime = OriginalClockTime
+                end
+
+                OriginalClockTime = nil
+                AppliedClockTime = false
+            end
         end
     end
 
@@ -8539,8 +9149,24 @@ do -- Namespaces -> Misc
         RunService:UnbindFromRenderStep("Misc/Camera/AspectRatio")
        	RunService:BindToRenderStep("Misc/Camera/AspectRatio", Enum.RenderPriority.Camera.Value, Misc.Camera.BindToRenderStep)
 
+        RunService:UnbindFromRenderStep("Misc/Camera/NoShakeCapture")
+        RunService:BindToRenderStep("Misc/Camera/NoShakeCapture", Enum.RenderPriority.Camera.Value + 1, Misc.Camera.NoShakeCapture)
+
+        RunService:UnbindFromRenderStep("Misc/Camera/NoShakeApply")
+        RunService:BindToRenderStep("Misc/Camera/NoShakeApply", Enum.RenderPriority.Camera.Value + 5, Misc.Camera.NoShakeApply)
+
+        RunService:UnbindFromRenderStep("Misc/Lighting")
+        RunService:BindToRenderStep("Misc/Lighting", Enum.RenderPriority.Camera.Value + 5, Misc.Lighting.ClockTime)
+
         Utility.Connection.Add("Misc/InstantInteract", ProximityPromptService.PromptButtonHoldBegan, Misc.InstantInteract)
         Utility.Connection.Add("Misc/Camera", RenderStepped, Misc.Camera.RenderStepped)
+
+        -- Re-scan gun closures only when a modifier is enabled and the tool changed / hook not found yet.
+        Utility.Loop.Add("Misc/Modifiers", 1, function()
+            if Flags["Assist/Modifiers/Spread/Enabled"] or Flags["Assist/Modifiers/FireRate/Enabled"] then
+                PCall(Misc.Weapon.RefreshModifiers)
+            end
+        end)
 
         Utility.Connection.Add("Players/PlayerAdded", Players.PlayerAdded, function(Player)
             if Flags["Visuals/Notify/EnemyRejoin/Enabled"] and Utility.Player.GetCategory(Player, true) == "Enemy" then
@@ -8586,6 +9212,87 @@ end
 
 do -- Namespaces -> ESP
     local ESPs = Genv.ESPs
+
+    local ESPDefaultColor = Color3FromRGB(255, 255, 255)
+    local ESPExploitingColor = Color3FromRGB(255, 0, 0)
+    local ESPSelectedColor = Color3FromRGB(255, 0, 0)
+    local ESPStrokeColor = Color3FromRGB(0, 0, 0)
+
+    local ESPCategoryNames = { "Enemies", "Friendlies", "Neutrals" }
+    local ESPCategoryPaths = {}
+    local ESPCategoryFlags = {}
+
+    for _, Category in ESPCategoryNames do
+        local Prefix = "ThirdEye/" .. Category .. "/"
+
+        ESPCategoryPaths[Category] = {
+            Enabled = Prefix .. "Enabled",
+            Box = Prefix .. "Box/Enabled",
+            BoxColor = Prefix .. "Box/Color",
+            FilledBox = Prefix .. "FilledBox/Enabled",
+            FilledBoxColor = Prefix .. "FilledBox/Color",
+            HealthBar = Prefix .. "HealthBar/Enabled",
+            HealthBarColor = Prefix .. "HealthBar/Color",
+            HealthValue = Prefix .. "Health/Enabled",
+            HealthValueColor = Prefix .. "Health/Color",
+            Name = Prefix .. "Name/Enabled",
+            NameColor = Prefix .. "Name/Color",
+            Distance = Prefix .. "Distance/Enabled",
+            DistanceColor = Prefix .. "Distance/Color",
+            Weapon = Prefix .. "Weapon/Enabled",
+            WeaponColor = Prefix .. "Weapon/Color",
+            ForceField = Prefix .. "Forcefield/Enabled",
+            ForceFieldColor = Prefix .. "Forcefield/Color",
+            Exploiting = Prefix .. "Exploiting/Enabled",
+            ExploitingColor = Prefix .. "Exploiting/Color",
+            Level = Prefix .. "Level/Enabled",
+            LevelColor = Prefix .. "Level/Color",
+            Knocked = Prefix .. "Knocked/Enabled",
+            KnockedColor = Prefix .. "Knocked/Color",
+            HeadDot = Prefix .. "HeadDot/Enabled",
+            HeadDotColor = Prefix .. "HeadDot/Color",
+            Skeleton = Prefix .. "Skeleton/Enabled",
+            SkeletonColor = Prefix .. "Skeleton/Color",
+            Chams = Prefix .. "Chams/Enabled",
+            ChamsColor = Prefix .. "Chams/Color",
+            OffArrows = Prefix .. "OffArrows/Enabled",
+            OffArrowsColor = Prefix .. "OffArrows/Color",
+        }
+
+        ESPCategoryFlags[Category] = { Enabled = false }
+    end
+
+    -- Loots: SpawnedBread cash drops (Value child) | Piles: SpawnedPiles scrap/crates (PrimaryPart) | Items: SpawnedTools tool drops (PrimaryPart)
+    local ESPWorldStates = {
+        {
+            Kind = "Loots",
+            ContainerName = "SpawnedBread",
+            EnabledFlag = "ThirdEye/World/Loots/Enabled",
+            ColorFlag = "ThirdEye/World/Loots/Color",
+            Entries = {},
+            Active = false,
+        },
+        {
+            Kind = "Piles",
+            ContainerName = "SpawnedPiles",
+            EnabledFlag = "ThirdEye/World/Piles/Enabled",
+            ColorFlag = "ThirdEye/World/Piles/Color",
+            Entries = {},
+            Active = false,
+        },
+        {
+            Kind = "Items",
+            ContainerName = "SpawnedTools",
+            EnabledFlag = "ThirdEye/World/Items/Enabled",
+            ColorFlag = "ThirdEye/World/Items/Color",
+            Entries = {},
+            Active = false,
+        },
+    }
+
+    local HighlightsActive = false
+    local PlayerESPVisible = false
+    local WorldFrame = 0
 
     ESP.Create = function(UserId: number)
         if not UserId then return end
@@ -8757,6 +9464,58 @@ do -- Namespaces -> ESP
     			Visible = false
     		}) CurrentESP.Distance.Position = Vector2New(CurrentESP.Box.Position.X + CurrentESP.Box.Size.X / 2 - CurrentESP.Tool.TextBounds.X / 2, CurrentESP.Box.Position.Y + CurrentESP.Box.Size.Y + CurrentESP.Tool.TextBounds.Y + 1)
         end
+
+        do -- ESP -> Create -> HeadDot
+            CurrentESP.HeadDot = Utility.Drawing.Create("Circle", {
+                Position = Vector2Zero,
+                Radius = 4,
+                Color = ESPDefaultColor,
+                Thickness = 1,
+                Transparency = 1,
+                Filled = true,
+                NumSides = 16,
+                ZIndex = 4,
+                Visible = false
+            })
+        end
+
+        do -- ESP -> Create -> Skeleton
+            local function CreateSkeletonLine()
+                return Utility.Drawing.Create("Line", {
+                    From = Vector2Zero,
+                    To = Vector2Zero,
+                    Color = ESPDefaultColor,
+                    Thickness = 1,
+                    Transparency = 1,
+                    ZIndex = 3,
+                    Visible = false
+                })
+            end
+
+            CurrentESP.SkeletonNeck = CreateSkeletonLine()
+            CurrentESP.SkeletonLeftArm = CreateSkeletonLine()
+            CurrentESP.SkeletonRightArm = CreateSkeletonLine()
+            CurrentESP.SkeletonLeftLeg = CreateSkeletonLine()
+            CurrentESP.SkeletonRightLeg = CreateSkeletonLine()
+        end
+
+        do -- ESP -> Create -> OffArrows
+            local function CreateOffArrowLine()
+                return Utility.Drawing.Create("Line", {
+                    From = Vector2Zero,
+                    To = Vector2Zero,
+                    Color = ESPDefaultColor,
+                    Thickness = 2,
+                    Transparency = 1,
+                    ZIndex = 5,
+                    Visible = false
+                })
+            end
+
+            CurrentESP.OffArrow1 = CreateOffArrowLine()
+            CurrentESP.OffArrow2 = CreateOffArrowLine()
+            CurrentESP.OffArrow3 = CreateOffArrowLine()
+        end
     end
 
     ESP.Remove = function(UserId: number)
@@ -8766,6 +9525,8 @@ do -- Namespaces -> ESP
         --
 
         local CurrentESP = ESPs[UserId]
+
+        ESP.RemoveHighlight(CurrentESP)
 
         for _, Element in CurrentESP do
             if not Element then continue end
@@ -8809,78 +9570,415 @@ do -- Namespaces -> ESP
         if Valid then return true end
 
         ESP.SetVisible(false, UserId)
+
+        local CurrentESP = ESPs[UserId]
+        if CurrentESP then ESP.RemoveHighlight(CurrentESP) end
+
         return false
     end
 
+    ESP.RemoveHighlight = function(CurrentESP: table)
+        local Highlight = CurrentESP.Highlight
+        if not Highlight then return end
+
+        if Highlight.Parent then
+            Highlight.Enabled = false
+            Highlight.Adornee = nil
+        end
+
+        Destroy(Highlight)
+
+        CurrentESP.Highlight = nil
+        CurrentESP.HighlightCharacter = nil
+        CurrentESP.HighlightColor = nil
+    end
+
+    ESP.ClearHighlights = function()
+        if not HighlightsActive then return end
+
+        for _, CurrentESP in ESPs do
+            ESP.RemoveHighlight(CurrentESP)
+        end
+
+        HighlightsActive = false
+    end
+
+    ESP.UpdateHighlight = function(CurrentESP: table, Character: Model, Color: Color3)
+        local Highlight = CurrentESP.Highlight
+        if not Highlight or CurrentESP.HighlightCharacter ~= Character or Highlight.Parent ~= Character then
+            if Highlight then ESP.RemoveHighlight(CurrentESP) end
+
+            Highlight = InstanceNew("Highlight")
+            Highlight.Name = "KoishiESPChams"
+            Highlight.Adornee = Character
+            Highlight.FillColor = Color
+            Highlight.OutlineColor = Color
+            Highlight.FillTransparency = 0.55
+            Highlight.OutlineTransparency = 0
+            Highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            Highlight.Enabled = true
+            Highlight.Parent = Character
+
+            CurrentESP.Highlight = Highlight
+            CurrentESP.HighlightCharacter = Character
+            CurrentESP.HighlightColor = Color
+            HighlightsActive = true
+        else
+            if CurrentESP.HighlightColor ~= Color then
+                CurrentESP.HighlightColor = Color
+                Highlight.FillColor = Color
+                Highlight.OutlineColor = Color
+            end
+
+            if not Highlight.Enabled then Highlight.Enabled = true end
+        end
+    end
+
+    ESP.SetOffArrowVisible = function(CurrentESP: table, Visible: boolean)
+        CurrentESP.OffArrow1.Visible = Visible
+        CurrentESP.OffArrow2.Visible = Visible
+        CurrentESP.OffArrow3.Visible = Visible
+    end
+
+    ESP.UpdateOffArrow = function(CurrentESP: table, Camera: Camera, TargetPosition: Vector3, ViewportSize: Vector2, Color: Color3)
+        local Relative = Camera.CFrame:PointToObjectSpace(TargetPosition)
+        local DirX, DirY = Relative.X, -Relative.Y
+        local Length = MathSqrt(DirX * DirX + DirY * DirY)
+
+        if Length < 0.0001 then
+            DirX, DirY = 0, 1
+        else
+            DirX /= Length
+            DirY /= Length
+        end
+
+        local CenterX, CenterY = ViewportSize.X * 0.5, ViewportSize.Y * 0.5
+        local HalfWidth = MathMax(CenterX - 40, 8)
+        local HalfHeight = MathMax(CenterY - 40, 8)
+        local ScaleX = HalfWidth / MathMax(MathAbs(DirX), 0.0001)
+        local ScaleY = HalfHeight / MathMax(MathAbs(DirY), 0.0001)
+        local EdgeDistance = MathMin(ScaleX, ScaleY)
+
+        local TipX, TipY = CenterX + DirX * EdgeDistance, CenterY + DirY * EdgeDistance
+        local BaseX, BaseY = TipX - DirX * 14, TipY - DirY * 14
+        local PerpX, PerpY = -DirY, DirX
+        local LeftX, LeftY = BaseX + PerpX * 7, BaseY + PerpY * 7
+        local RightX, RightY = BaseX - PerpX * 7, BaseY - PerpY * 7
+
+        local Arrow1, Arrow2, Arrow3 = CurrentESP.OffArrow1, CurrentESP.OffArrow2, CurrentESP.OffArrow3
+        Arrow1.From = Vector2New(TipX, TipY)
+        Arrow1.To = Vector2New(LeftX, LeftY)
+        Arrow1.Color = Color
+        Arrow2.From = Vector2New(TipX, TipY)
+        Arrow2.To = Vector2New(RightX, RightY)
+        Arrow2.Color = Color
+        Arrow3.From = Vector2New(LeftX, LeftY)
+        Arrow3.To = Vector2New(RightX, RightY)
+        Arrow3.Color = Color
+    end
+
+    ESP.UpdateSkeletonLine = function(Line, FromScreen, FromOnScreen: boolean?, ToScreen, ToOnScreen: boolean?, Color: Color3)
+        if not FromOnScreen or not ToOnScreen then
+            if Line.Visible then Line.Visible = false end
+            return
+        end
+
+        Line.From = Vector2New(FromScreen.X, FromScreen.Y)
+        Line.To = Vector2New(ToScreen.X, ToScreen.Y)
+        Line.Color = Color
+        Line.Visible = true
+    end
+
+    local function UpdateCategoryFlags()
+        local AnyEnabled = false
+
+        for _, Category in ESPCategoryNames do
+            local Paths = ESPCategoryPaths[Category]
+            local CF = ESPCategoryFlags[Category]
+
+            local BoxColor = Flags[Paths.BoxColor]
+            local FilledColor = Flags[Paths.FilledBoxColor]
+            local HealthBarColor = Flags[Paths.HealthBarColor]
+            local HealthValueColor = Flags[Paths.HealthValueColor]
+            local NameColor = Flags[Paths.NameColor]
+            local DistanceColor = Flags[Paths.DistanceColor]
+            local WeaponColor = Flags[Paths.WeaponColor]
+            local ForceFieldColor = Flags[Paths.ForceFieldColor]
+            local ExploitingColor = Flags[Paths.ExploitingColor]
+            local LevelColor = Flags[Paths.LevelColor]
+            local KnockedColor = Flags[Paths.KnockedColor]
+            local HeadDotColor = Flags[Paths.HeadDotColor]
+            local SkeletonColor = Flags[Paths.SkeletonColor]
+            local ChamsColor = Flags[Paths.ChamsColor]
+            local OffArrowsColor = Flags[Paths.OffArrowsColor]
+
+            CF.Enabled = Flags[Paths.Enabled] == true
+            CF.Box = Flags[Paths.Box] == true
+            CF.BoxColor = BoxColor and BoxColor.Color or ESPDefaultColor
+            CF.FilledBox = Flags[Paths.FilledBox] == true
+            CF.FilledBoxColor = FilledColor and FilledColor.Color or ESPDefaultColor
+            CF.FilledBoxTransparency = FilledColor and FilledColor.Transparency or 0
+            CF.HealthBar = Flags[Paths.HealthBar] == true
+            CF.HealthBarColor = HealthBarColor and HealthBarColor.Color or ESPDefaultColor
+            CF.HealthValue = Flags[Paths.HealthValue] == true
+            CF.HealthValueColor = HealthValueColor and HealthValueColor.Color or ESPDefaultColor
+            CF.Name = Flags[Paths.Name] == true
+            CF.NameColor = NameColor and NameColor.Color or ESPDefaultColor
+            CF.Distance = Flags[Paths.Distance] == true
+            CF.DistanceColor = DistanceColor and DistanceColor.Color or ESPDefaultColor
+            CF.Weapon = Flags[Paths.Weapon] == true
+            CF.WeaponColor = WeaponColor and WeaponColor.Color or ESPDefaultColor
+            CF.ForceField = Flags[Paths.ForceField] == true
+            CF.ForceFieldColor = ForceFieldColor and ForceFieldColor.Color or ESPDefaultColor
+            CF.Exploiting = Flags[Paths.Exploiting] == true
+            CF.ExploitingColor = ExploitingColor and ExploitingColor.Color or ESPExploitingColor
+            CF.Level = Flags[Paths.Level] == true
+            CF.LevelColor = LevelColor and LevelColor.Color or ESPDefaultColor
+            CF.Knocked = Flags[Paths.Knocked] == true
+            CF.KnockedColor = KnockedColor and KnockedColor.Color or ESPDefaultColor
+            CF.HeadDot = Flags[Paths.HeadDot] == true
+            CF.HeadDotColor = HeadDotColor and HeadDotColor.Color or ESPDefaultColor
+            CF.Skeleton = Flags[Paths.Skeleton] == true
+            CF.SkeletonColor = SkeletonColor and SkeletonColor.Color or ESPDefaultColor
+            CF.Chams = Flags[Paths.Chams] == true
+            CF.ChamsColor = ChamsColor and ChamsColor.Color or ESPDefaultColor
+            CF.OffArrows = Flags[Paths.OffArrows] == true
+            CF.OffArrowsColor = OffArrowsColor and OffArrowsColor.Color or ESPDefaultColor
+
+            if CF.Enabled then AnyEnabled = true end
+        end
+
+        return AnyEnabled
+    end
+
+    ESP.ResolveWorldPart = function(Object: Instance)
+        if not Object then return nil end
+        if IsA(Object, "BasePart") then return Object end
+
+        if IsA(Object, "Model") then
+            local PrimaryPart = Object.PrimaryPart
+            if PrimaryPart and PrimaryPart.Parent then return PrimaryPart end
+        end
+
+        return nil
+    end
+
+    ESP.GetWorldLabel = function(Object: Instance, Kind: string)
+        if Kind == "Loots" then
+            local ValueInstance = FindFirstChild(Object, "Value")
+            if ValueInstance and IsA(ValueInstance, "ValueBase") then
+                local Value = ValueInstance.Value
+                if Value ~= nil then return "$" .. ToString(Value), Value end
+            end
+
+            return "Cash", nil
+        elseif Kind == "Piles" then
+            if GetAttribute(Object, "IsCrate") then return "Crate", nil end
+            return "Scrap", nil
+        end
+
+        local Name = Object.Name
+        if Name and Name ~= "" then return Name, nil end
+        return "Item", nil
+    end
+
+    ESP.CreateWorldEntry = function(Object: Instance, Part: BasePart, Kind: string, Color: Color3)
+        local BaseLabel, RawValue = ESP.GetWorldLabel(Object, Kind)
+
+        local Box = Utility.Drawing.Create("Square", {
+            Position = Vector2New(0, 0),
+            Size = Vector2New(10, 10),
+            Color = Color,
+            Thickness = 1,
+            Transparency = 1,
+            ZIndex = 2,
+            Visible = false
+        })
+
+        local Label = Utility.Drawing.Create("Text", {
+            Text = BaseLabel,
+            Color = Color,
+            Transparency = 1,
+            ZIndex = 4,
+            Font = Font.Faces["Tiny5"].DrawingFont,
+            Size = Font.Faces["Tiny5"].TextSize + 1,
+            Outline = true,
+            Visible = false
+        })
+
+        return {
+            Object = Object,
+            Part = Part,
+            Box = Box,
+            Label = Label,
+            BaseLabel = BaseLabel,
+            RawValue = RawValue,
+            Distance = -1,
+            Seen = 0,
+            LabelDirty = true
+        }
+    end
+
+    ESP.RemoveWorldEntry = function(Entry: table)
+        if Entry.Box then Entry.Box:Remove() end
+        if Entry.Label then Entry.Label:Remove() end
+    end
+
+    ESP.ClearWorldState = function(State: table)
+        local Entries = State.Entries
+        for _, Entry in Entries do
+            ESP.RemoveWorldEntry(Entry)
+        end
+
+        TableClear(Entries)
+        State.Active = false
+    end
+
+    ESP.HideWorld = function()
+        for _, State in ESPWorldStates do
+            if State.Active then
+                for _, Entry in State.Entries do
+                    Entry.Box.Visible = false
+                    Entry.Label.Visible = false
+                end
+            end
+        end
+    end
+
+    ESP.UpdateWorld = function(Camera: Camera, ViewportSize: Vector2, FovFactor: number, ReferencePosition: Vector3, Frame: number)
+        local AnyEnabled = false
+        for _, State in ESPWorldStates do
+            if Flags[State.EnabledFlag] then AnyEnabled = true break end
+        end
+
+        if not AnyEnabled then
+            for _, State in ESPWorldStates do
+                if State.Active then ESP.ClearWorldState(State) end
+            end
+            return
+        end
+
+        local Filter = FindFirstChild(Workspace, "Filter")
+
+        for _, State in ESPWorldStates do
+            if not Flags[State.EnabledFlag] then
+                if State.Active then ESP.ClearWorldState(State) end
+                continue
+            end
+
+            local ColorValue = Flags[State.ColorFlag]
+            local Color = ColorValue and ColorValue.Color or ESPDefaultColor
+            local Container = Filter and FindFirstChild(Filter, State.ContainerName)
+            if not Container then
+                if State.Active then ESP.ClearWorldState(State) end
+                continue
+            end
+
+            State.Active = true
+
+            local Entries = State.Entries
+            local Kind = State.Kind
+
+            for _, Object in GetChildren(Container) do
+                local Part = ESP.ResolveWorldPart(Object)
+                if not Part then continue end
+
+                local Entry = Entries[Object]
+                if not Entry then
+                    Entry = ESP.CreateWorldEntry(Object, Part, Kind, Color)
+                    Entries[Object] = Entry
+                elseif Entry.Part ~= Part then
+                    Entry.Part = Part
+                end
+
+                Entry.Seen = Frame
+
+                if Kind == "Loots" then
+                    local ValueInstance = FindFirstChild(Object, "Value")
+                    local RawValue = nil
+                    if ValueInstance and IsA(ValueInstance, "ValueBase") then RawValue = ValueInstance.Value end
+
+                    if Entry.RawValue ~= RawValue then
+                        Entry.RawValue = RawValue
+                        Entry.BaseLabel = RawValue ~= nil and "$" .. ToString(RawValue) or "Cash"
+                        Entry.LabelDirty = true
+                    end
+                end
+
+                local Screen, OnScreen = Camera:WorldToViewportPoint(Part.Position)
+                if not OnScreen then
+                    if Entry.Box.Visible then Entry.Box.Visible = false end
+                    if Entry.Label.Visible then Entry.Label.Visible = false end
+                    continue
+                end
+
+                local Distance = MathRound((Part.Position - ReferencePosition).Magnitude)
+                if Entry.Distance ~= Distance or Entry.LabelDirty then
+                    Entry.Distance = Distance
+                    Entry.LabelDirty = false
+                    Entry.Label.Text = StringFormat("%s [%dst]", Entry.BaseLabel, Distance)
+                end
+
+                local ObjectSize = MathMax(Part.Size.X, MathMax(Part.Size.Y, Part.Size.Z))
+                local BoxSize = MathClamp(MathFloor((ObjectSize * ViewportSize.Y) / (Screen.Z * 2 * FovFactor)), 10, 160)
+
+                local Box = Entry.Box
+                Box.Size = Vector2New(BoxSize, BoxSize)
+                Box.Position = Vector2New(MathFloor(Screen.X - BoxSize * 0.5), MathFloor(Screen.Y - BoxSize * 0.5))
+                Box.Color = Color
+                Box.Visible = true
+
+                local Label = Entry.Label
+                Label.Color = Color
+                Label.Position = Vector2New(MathFloor(Screen.X - Label.TextBounds.X * 0.5), MathFloor(Screen.Y + BoxSize * 0.5) + 2)
+                Label.Visible = true
+            end
+
+            for Object, Entry in Entries do
+                if Entry.Seen ~= Frame then
+                    ESP.RemoveWorldEntry(Entry)
+                    Entries[Object] = nil
+                end
+            end
+        end
+    end
+
     ESP.Stepped = function(Time: number, DeltaTime: number)
-
-        --
-
-        if not Flags["ThirdEye/Enemies/Enabled"] and not Flags["ThirdEye/Friendlies/Enabled"] and not Flags["ThirdEye/Neutrals/Enabled"] then ESP.SetVisibleAll(false) return end
-
-        --
+        local AnyCategoryEnabled = UpdateCategoryFlags()
 
         local Camera = Workspace.CurrentCamera
-        if not Camera then return end
+        if not Camera then
+            if PlayerESPVisible then ESP.SetVisibleAll(false) PlayerESPVisible = false end
+            ESP.ClearHighlights()
+            ESP.HideWorld()
+            return
+        end
 
-        local FieldOfView, ViewportSize = Camera.FieldOfView, Camera.ViewportSize
+        local ViewportSize = Camera.ViewportSize
+        local FieldOfView = Camera.FieldOfView
         local FovFactor = MathTan(MathRad(FieldOfView * 0.5))
-
-        --
 
         local LocalCache = Cache.LocalPlayer.Caches
         local LocalRootPart = LocalCache and LocalCache.RootPart
-        if not LocalRootPart then ESP.SetVisibleAll(false) return end
+        local LocalRootPosition = LocalRootPart and LocalRootPart.Position
 
-        local LocalRootPosition = LocalRootPart.Position
+        WorldFrame += 1
+        ESP.UpdateWorld(Camera, ViewportSize, FovFactor, LocalRootPosition or Camera.CFrame.Position, WorldFrame)
 
-        -- Highlight the currently selected target (Targeting.Target) in red
+        if not AnyCategoryEnabled then
+            if PlayerESPVisible then ESP.SetVisibleAll(false) PlayerESPVisible = false end
+            ESP.ClearHighlights()
+            return
+        end
+
+        if not LocalRootPart then
+            if PlayerESPVisible then ESP.SetVisibleAll(false) PlayerESPVisible = false end
+            ESP.ClearHighlights()
+            return
+        end
+
         local SelectedTarget = Targeting.Target
         local SelectedUserId = SelectedTarget and SelectedTarget.UserId
-        local SelectedColor = Color3FromRGB(255, 0, 0)
-
-        -- Cache per-category flags/colors once per step instead of concatenating 40+ flag paths per player
-        local CategoryFlags = {}
-        for _, Category in { "Enemies", "Friendlies", "Neutrals" } do
-            local Prefix = "ThirdEye/" .. Category .. "/"
-            local BoxColor = Flags[Prefix .. "Box/Color"]
-            local FilledColor = Flags[Prefix .. "FilledBox/Color"]
-            local HealthBarColor = Flags[Prefix .. "HealthBar/Color"]
-            local HealthColor = Flags[Prefix .. "Health/Color"]
-            local NameColor = Flags[Prefix .. "Name/Color"]
-            local DistanceColor = Flags[Prefix .. "Distance/Color"]
-            local WeaponColor = Flags[Prefix .. "Weapon/Color"]
-            local ForcefieldColor = Flags[Prefix .. "Forcefield/Color"]
-            local ExploitingColor = Flags[Prefix .. "Exploiting/Color"]
-            local LevelColor = Flags[Prefix .. "Level/Color"]
-            local KnockedColor = Flags[Prefix .. "Knocked/Color"]
-
-            CategoryFlags[Category] = {
-                Box = Flags[Prefix .. "Box/Enabled"],
-                BoxColor = BoxColor and BoxColor.Color or Color3FromRGB(255, 255, 255),
-                FilledBox = Flags[Prefix .. "FilledBox/Enabled"],
-                FilledBoxColor = FilledColor and FilledColor.Color or Color3FromRGB(255, 255, 255),
-                FilledBoxTransparency = FilledColor and FilledColor.Transparency or 0,
-                HealthBar = Flags[Prefix .. "HealthBar/Enabled"],
-                HealthBarColor = HealthBarColor and HealthBarColor.Color or Color3FromRGB(255, 255, 255),
-                HealthValue = Flags[Prefix .. "Health/Enabled"],
-                HealthValueColor = HealthColor and HealthColor.Color or Color3FromRGB(255, 255, 255),
-                Name = Flags[Prefix .. "Name/Enabled"],
-                NameColor = NameColor and NameColor.Color or Color3FromRGB(255, 255, 255),
-                Distance = Flags[Prefix .. "Distance/Enabled"],
-                DistanceColor = DistanceColor and DistanceColor.Color or Color3FromRGB(255, 255, 255),
-                Weapon = Flags[Prefix .. "Weapon/Enabled"],
-                WeaponColor = WeaponColor and WeaponColor.Color or Color3FromRGB(255, 255, 255),
-                ForceField = Flags[Prefix .. "Forcefield/Enabled"],
-                ForceFieldColor = ForcefieldColor and ForcefieldColor.Color or Color3FromRGB(255, 255, 255),
-                Exploiting = Flags[Prefix .. "Exploiting/Enabled"],
-                ExploitingColor = ExploitingColor and ExploitingColor.Color or Color3FromRGB(255, 0, 0),
-                Level = Flags[Prefix .. "Level/Enabled"],
-                LevelColor = LevelColor and LevelColor.Color or Color3FromRGB(255, 255, 255),
-                Knocked = Flags[Prefix .. "Knocked/Enabled"],
-                KnockedColor = KnockedColor and KnockedColor.Color or Color3FromRGB(255, 255, 255),
-            }
-        end
 
         local PlayerList = GetPlayers(Players)
         for Index = 1, #PlayerList do
@@ -8891,33 +9989,23 @@ do -- Namespaces -> ESP
             local UserId = Player.UserId
             if not UserId then continue end
 
-            local PlayerCategory = Utility.Player.GetCategory(Player, false)
-            local CF = PlayerCategory and CategoryFlags[PlayerCategory]
-            if not CF then continue end
-
-            local IsSelected = SelectedUserId ~= nil and SelectedUserId == UserId
-            if IsSelected then
-                local Overlay = {}
-                for Key, Value in CF do Overlay[Key] = Value end
-                Overlay.BoxColor = SelectedColor
-                Overlay.FilledBoxColor = SelectedColor
-                Overlay.HealthBarColor = SelectedColor
-                Overlay.HealthValueColor = SelectedColor
-                Overlay.NameColor = SelectedColor
-                Overlay.DistanceColor = SelectedColor
-                Overlay.WeaponColor = SelectedColor
-                Overlay.ForceFieldColor = SelectedColor
-                Overlay.ExploitingColor = SelectedColor
-                Overlay.LevelColor = SelectedColor
-                Overlay.KnockedColor = SelectedColor
-                CF = Overlay
-            end
-
             local CurrentESP = ESPs[UserId]
             if not CurrentESP then continue end
 
+            local PlayerCategory = Utility.Player.GetCategory(Player, false)
+            local CF = PlayerCategory and ESPCategoryFlags[PlayerCategory]
+            if not CF or not CF.Enabled then
+                ESP.SetVisible(false, UserId)
+                ESP.RemoveHighlight(CurrentESP)
+                continue
+            end
+
             local PlayerCache = Cache.Players.Caches[UserId]
-            if not PlayerCache then continue end
+            if not PlayerCache then
+                ESP.SetVisible(false, UserId)
+                ESP.RemoveHighlight(CurrentESP)
+                continue
+            end
 
             --
 
@@ -8936,11 +10024,30 @@ do -- Namespaces -> ESP
             local EquippedTool = PlayerCache.Tool
             local ForceField = PlayerCache.ForceField
             local IsKnocked = PlayerCache.Downed and PlayerCache.Downed.Value
+            local IsSelected = SelectedUserId ~= nil and SelectedUserId == UserId
+
+            --
+
+            if CF.Chams and Character.Parent then
+                ESP.UpdateHighlight(CurrentESP, Character, IsSelected and ESPSelectedColor or CF.ChamsColor)
+            elseif CurrentESP.Highlight then
+                ESP.RemoveHighlight(CurrentESP)
+            end
 
             --
 
             local RootPartScreen, RootPartOnScreen = Camera:WorldToViewportPoint(RootPart.Position)
-            if not RootPartOnScreen then ESP.SetVisible(false, UserId) continue end
+            if not RootPartOnScreen then
+                ESP.SetVisible(false, UserId)
+
+                if CF.OffArrows then
+                    ESP.UpdateOffArrow(CurrentESP, Camera, RootPart.Position, ViewportSize, IsSelected and ESPSelectedColor or CF.OffArrowsColor)
+                    ESP.SetOffArrowVisible(CurrentESP, true)
+                    PlayerESPVisible = true
+                end
+
+                continue
+            end
 
             --
 
@@ -8953,6 +10060,8 @@ do -- Namespaces -> ESP
             local DistanceString = MathRound(Distance) .. "st"
 
             ESP.SetVisible(true, UserId)
+            ESP.SetOffArrowVisible(CurrentESP, false)
+            PlayerESPVisible = true
 
             local BoxWidth = MathFloor(1.5 * ScaleFactor)
             local BoxHeight = MathFloor(2.64 * ScaleFactor)
@@ -8970,19 +10079,19 @@ do -- Namespaces -> ESP
             local Box = CurrentESP.Box
             Box.Position = Vector2New(BoxX, BoxY)
             Box.Size = Vector2New(BoxWidth, BoxHeight)
-            Box.Color = CF.BoxColor
+            Box.Color = IsSelected and ESPSelectedColor or CF.BoxColor
             Box.Visible = CF.Box
 
             local BoxStroke = CurrentESP.BoxStroke
             BoxStroke.Position = Vector2New(BoxX, BoxY)
             BoxStroke.Size = Vector2New(BoxWidth, BoxHeight)
             BoxStroke.Visible = CF.Box
-            BoxStroke.Color = IsSelected and SelectedColor or Color3FromRGB(0, 0, 0)
+            BoxStroke.Color = IsSelected and ESPSelectedColor or ESPStrokeColor
 
             local FilledBox = CurrentESP.FilledBox
             FilledBox.Position = Vector2New(BoxX + 2, BoxY + 2)
             FilledBox.Size = Vector2New(BoxWidth - 4, BoxHeight - 4)
-            FilledBox.Color = CF.FilledBoxColor
+            FilledBox.Color = IsSelected and ESPSelectedColor or CF.FilledBoxColor
             FilledBox.Transparency = CF.FilledBoxTransparency
             FilledBox.Visible = CF.Box and CF.FilledBox
 
@@ -8996,27 +10105,27 @@ do -- Namespaces -> ESP
             HealthBar.Size = Vector2New(2, BarHeight)
             HealthBar.Position = Vector2New(BoxX - 5, BoxBottomY - BarHeight)
             HealthBar.Visible = CF.HealthBar
-            HealthBar.Color = CF.HealthBarColor
+            HealthBar.Color = IsSelected and ESPSelectedColor or CF.HealthBarColor
 
             -- Health Value
             local HealthValue = CurrentESP.HealthValue
             HealthValue.Text = HealthString
             HealthValue.Position = Vector2New(BoxX - 4 - HealthValue.TextBounds.X / 2, BoxBottomY - BarHeight)
-            HealthValue.Color = CF.HealthValueColor
+            HealthValue.Color = IsSelected and ESPSelectedColor or CF.HealthValueColor
             HealthValue.Visible = CF.HealthValue and Health ~= MaxHealth
 
             -- Name
             local NameText = CurrentESP.Name
             NameText.Text = Player.Name
             NameText.Position = Vector2New(BoxCenterX - NameText.TextBounds.X / 2, BoxY - NameText.TextBounds.Y - 1)
-            NameText.Color = CF.NameColor
+            NameText.Color = IsSelected and ESPSelectedColor or CF.NameColor
             NameText.Visible = CF.Name
 
             -- Tool
             local ToolText = CurrentESP.Tool
             ToolText.Text = EquippedTool and EquippedTool.Name or ""
             ToolText.Position = Vector2New(BoxCenterX - ToolText.TextBounds.X / 2, BoxY + BoxHeight)
-            ToolText.Color = CF.WeaponColor
+            ToolText.Color = IsSelected and ESPSelectedColor or CF.WeaponColor
             local ToolVisible = CF.Weapon and EquippedTool ~= nil
             ToolText.Visible = ToolVisible
 
@@ -9028,14 +10137,14 @@ do -- Namespaces -> ESP
             else
                 DistanceText.Position = Vector2New(BoxCenterX - DistanceText.TextBounds.X / 2, BoxY + BoxHeight)
             end
-            DistanceText.Color = CF.DistanceColor
+            DistanceText.Color = IsSelected and ESPSelectedColor or CF.DistanceColor
             DistanceText.Visible = CF.Distance
 
             -- ForceField
             local ForceFieldText = CurrentESP.ForceField
             local FFVisible = CF.ForceField and ForceField ~= nil
             ForceFieldText.Position = Vector2New(BoxX + BoxWidth + 3, BoxY - 3)
-            ForceFieldText.Color = CF.ForceFieldColor
+            ForceFieldText.Color = IsSelected and ESPSelectedColor or CF.ForceFieldColor
             ForceFieldText.Visible = FFVisible
 
             -- Level
@@ -9046,7 +10155,7 @@ do -- Namespaces -> ESP
             if LevelValue then
                 LevelText.Text = "LV" .. LevelValue.Value
                 LevelText.Position = Vector2New(BoxX + BoxWidth + 3, LevelY)
-                LevelText.Color = CF.LevelColor
+                LevelText.Color = IsSelected and ESPSelectedColor or CF.LevelColor
                 LevelText.Visible = CF.Level
             end
 
@@ -9055,7 +10164,7 @@ do -- Namespaces -> ESP
             local KnockedVisible = CF.Knocked and IsKnocked
             local KnockedY = LevelY + (CF.Level and LevelText.TextBounds.Y or 0)
             KnockedText.Position = Vector2New(BoxX + BoxWidth + 3, KnockedY)
-            KnockedText.Color = CF.KnockedColor
+            KnockedText.Color = IsSelected and ESPSelectedColor or CF.KnockedColor
             KnockedText.Visible = KnockedVisible
 
             -- Exploiting
@@ -9078,8 +10187,68 @@ do -- Namespaces -> ESP
             local ExpY = KnockedY + (KnockedVisible and KnockedText.TextBounds.Y or 0)
             ExploitingText.Text = ExploitString
             ExploitingText.Position = Vector2New(BoxX + BoxWidth + 3, ExpY)
-            ExploitingText.Color = CF.ExploitingColor
+            ExploitingText.Color = IsSelected and ESPSelectedColor or CF.ExploitingColor
             ExploitingText.Visible = CF.Exploiting and IsExploiting
+
+            -- Head Dot
+            local HeadDot = CurrentESP.HeadDot
+            local HeadPart = (PlayerCache.Parts and PlayerCache.Parts.Head) or PlayerCache.Head
+
+            if CF.HeadDot and HeadPart and HeadPart.Parent then
+                local HeadScreen, HeadOnScreen = Camera:WorldToViewportPoint(HeadPart.Position)
+                if HeadOnScreen then
+                    HeadDot.Position = Vector2New(HeadScreen.X, HeadScreen.Y)
+                    HeadDot.Color = IsSelected and ESPSelectedColor or CF.HeadDotColor
+                    HeadDot.Visible = true
+                else
+                    HeadDot.Visible = false
+                end
+            else
+                HeadDot.Visible = false
+            end
+
+            -- Skeleton
+            local SkeletonNeck = CurrentESP.SkeletonNeck
+            local SkeletonLeftArm = CurrentESP.SkeletonLeftArm
+            local SkeletonRightArm = CurrentESP.SkeletonRightArm
+            local SkeletonLeftLeg = CurrentESP.SkeletonLeftLeg
+            local SkeletonRightLeg = CurrentESP.SkeletonRightLeg
+
+            if CF.Skeleton then
+                local Parts = PlayerCache.Parts
+                local TorsoPart = Parts and Parts.Torso
+                local HeadPart = Parts and Parts.Head
+                local LeftArmPart = Parts and Parts["Left Arm"]
+                local RightArmPart = Parts and Parts["Right Arm"]
+                local LeftLegPart = Parts and Parts["Left Leg"]
+                local RightLegPart = Parts and Parts["Right Leg"]
+
+                local TorsoScreen, TorsoOnScreen
+                if TorsoPart then TorsoScreen, TorsoOnScreen = Camera:WorldToViewportPoint(TorsoPart.Position) end
+                local HeadScreen, HeadOnScreen
+                if HeadPart then HeadScreen, HeadOnScreen = Camera:WorldToViewportPoint(HeadPart.Position) end
+                local LeftArmScreen, LeftArmOnScreen
+                if LeftArmPart then LeftArmScreen, LeftArmOnScreen = Camera:WorldToViewportPoint(LeftArmPart.Position) end
+                local RightArmScreen, RightArmOnScreen
+                if RightArmPart then RightArmScreen, RightArmOnScreen = Camera:WorldToViewportPoint(RightArmPart.Position) end
+                local LeftLegScreen, LeftLegOnScreen
+                if LeftLegPart then LeftLegScreen, LeftLegOnScreen = Camera:WorldToViewportPoint(LeftLegPart.Position) end
+                local RightLegScreen, RightLegOnScreen
+                if RightLegPart then RightLegScreen, RightLegOnScreen = Camera:WorldToViewportPoint(RightLegPart.Position) end
+
+                local SkeletonColor = IsSelected and ESPSelectedColor or CF.SkeletonColor
+                ESP.UpdateSkeletonLine(SkeletonNeck, HeadScreen, HeadOnScreen, TorsoScreen, TorsoOnScreen, SkeletonColor)
+                ESP.UpdateSkeletonLine(SkeletonLeftArm, TorsoScreen, TorsoOnScreen, LeftArmScreen, LeftArmOnScreen, SkeletonColor)
+                ESP.UpdateSkeletonLine(SkeletonRightArm, TorsoScreen, TorsoOnScreen, RightArmScreen, RightArmOnScreen, SkeletonColor)
+                ESP.UpdateSkeletonLine(SkeletonLeftLeg, TorsoScreen, TorsoOnScreen, LeftLegScreen, LeftLegOnScreen, SkeletonColor)
+                ESP.UpdateSkeletonLine(SkeletonRightLeg, TorsoScreen, TorsoOnScreen, RightLegScreen, RightLegOnScreen, SkeletonColor)
+            else
+                if SkeletonNeck.Visible then SkeletonNeck.Visible = false end
+                if SkeletonLeftArm.Visible then SkeletonLeftArm.Visible = false end
+                if SkeletonRightArm.Visible then SkeletonRightArm.Visible = false end
+                if SkeletonLeftLeg.Visible then SkeletonLeftLeg.Visible = false end
+                if SkeletonRightLeg.Visible then SkeletonRightLeg.Visible = false end
+            end
         end
     end
 
@@ -9117,11 +10286,12 @@ do -- Namespaces -> Aimbot
     local RemainderY = 0
 
     Aimbot.Select = function(Camera: Camera, MousePos: Vector2, Flag_TargetFriendly: boolean, Flag_FieldOfView: number, Flag_DynamicFov: boolean, Flag_Hitboxes: table)
-        local ClosestDistance = MathHuge
+        local ClosestDistanceSq = MathHuge
         local ClosestPlayer = nil
         local ClosestHitPart = nil
+        local ClosestScreen = nil
 
-        local FovRadius
+        local FovRadiusSq
         if Flag_FieldOfView and Flag_FieldOfView > 0 then
             local Scale = 4.0
             if Flag_DynamicFov then
@@ -9130,12 +10300,16 @@ do -- Namespaces -> Aimbot
                     Scale = (1 / MathTan(FovRadians * 0.5)) * 4.0
                 end
             end
-            FovRadius = Flag_FieldOfView * Scale
+            local FovRadius = Flag_FieldOfView * Scale
+            FovRadiusSq = FovRadius * FovRadius
         end
 
         local HitboxNames = (Type(Flag_Hitboxes) == "table" and #Flag_Hitboxes > 0) and Flag_Hitboxes or nil
+        local MouseX, MouseY = MousePos.X, MousePos.Y
+        local GetCategory = Utility.Player.GetCategory
+        local Caches = Cache.Players.Caches
 
-        for _, EnemyCache in Cache.Players.Caches do
+        for _, EnemyCache in Caches do
             if not EnemyCache then continue end
 
             local Player = EnemyCache.Instance
@@ -9145,7 +10319,7 @@ do -- Namespaces -> Aimbot
             if not Humanoid or Humanoid.Health <= 0 then continue end
             if EnemyCache.ForceField then continue end
 
-            if not Flag_TargetFriendly and Utility.Player.GetCategory(Player, true) == "Friendly" then continue end
+            if not Flag_TargetFriendly and GetCategory(Player, true) == "Friendly" then continue end
 
             local HitPart
             local EnemyParts = EnemyCache.Parts
@@ -9163,22 +10337,34 @@ do -- Namespaces -> Aimbot
             local AimScreen, OnScreen = Camera:WorldToViewportPoint(HitPart.Position)
             if not OnScreen then continue end
 
-            local Distance = (Vector2New(AimScreen.X, AimScreen.Y) - MousePos).Magnitude
-            if FovRadius and Distance > FovRadius then continue end
+            local DeltaX, DeltaY = AimScreen.X - MouseX, AimScreen.Y - MouseY
+            local DistanceSq = DeltaX * DeltaX + DeltaY * DeltaY
+            if FovRadiusSq and DistanceSq > FovRadiusSq then continue end
 
-            if Distance < ClosestDistance then
-                ClosestDistance = Distance
+            if DistanceSq < ClosestDistanceSq then
+                ClosestDistanceSq = DistanceSq
                 ClosestPlayer = Player
                 ClosestHitPart = HitPart
+                ClosestScreen = AimScreen
             end
         end
 
-        return ClosestPlayer, ClosestHitPart
+        return ClosestPlayer, ClosestHitPart, ClosestScreen
+    end
+
+    local TriggerNextTime = 0
+    local Aimline = nil
+
+    local function ClearAimbotTarget()
+        Aimbot.Target = nil
+        Aimbot.TargetCache = nil
+        Aimbot.HitPart = nil
     end
 
     Aimbot.Aiming = function(Silent: boolean, AimSpeed: number)
         if Silent then
-
+            -- Silent aim rewrites GNX_S directions in the __namecall hook; keep the mouse untouched.
+            return
         else
             local MousePos = GetMouseLocation(UserInputService)
             local AimPos = Vector2New(Aimbot.AimPosition.X, Aimbot.AimPosition.Y)
@@ -9203,7 +10389,7 @@ do -- Namespaces -> Aimbot
 
     Aimbot.RenderStepped = function()
 
-        if not Flags["Assist/Aimbot/Enabled"] or not Flags["Assist/Aimbot/Keybind"].Toggled then Aimbot.Target = nil return end
+        if not Flags["Assist/Aimbot/Enabled"] or not Flags["Assist/Aimbot/Keybind"].Toggled then ClearAimbotTarget() return end
 
         -- Flags
 
@@ -9236,16 +10422,21 @@ do -- Namespaces -> Aimbot
             end
         end
 
+        local AimScreen, OnScreen
         if not Enemy then
-            Enemy, EnemyHitPart = Aimbot.Select(Camera, MousePos, Flag_TargetFriendly, Flag_FieldOfView, Flag_DynamicFov, Flag_Hitboxes)
+            Enemy, EnemyHitPart, AimScreen, OnScreen = Aimbot.Select(Camera, MousePos, Flag_TargetFriendly, Flag_FieldOfView, Flag_DynamicFov, Flag_Hitboxes)
         end
 
-        if not Enemy or not EnemyHitPart then Aimbot.Target = nil return end
+        if not Enemy or not EnemyHitPart then ClearAimbotTarget() return end
 
         Aimbot.Target = Enemy
+        Aimbot.TargetCache = Cache.Players.Caches[Enemy.UserId]
+        Aimbot.HitPart = EnemyHitPart
 
         local EnemyPartPos = EnemyHitPart.Position
-        local AimScreen, OnScreen = Camera:WorldToViewportPoint(EnemyPartPos)
+        if not AimScreen then
+            AimScreen, OnScreen = Camera:WorldToViewportPoint(EnemyPartPos)
+        end
         if not OnScreen then return end
 
         Aimbot.AimPosition = AimScreen
@@ -9254,13 +10445,169 @@ do -- Namespaces -> Aimbot
         Aimbot.Aiming(Flag_Silent, Flag_Speed / 10)
     end
 
+    Aimbot.TriggerClick = function(Tool: Tool)
+        local FireSignal = firesignal
+        if Type(FireSignal) == "function" then
+            if PCall(FireSignal, Tool.Activated) then
+                TaskSpawn(function()
+                    TaskWait(0.05)
+                    PCall(FireSignal, Tool.Deactivated)
+                end)
+                return true
+            end
+        end
+
+        local Mouse1Down = mouse1down
+        local Mouse1Up = mouse1up
+        if Type(Mouse1Down) == "function" and Type(Mouse1Up) == "function" then
+            if PCall(Mouse1Down) then
+                TaskSpawn(function()
+                    TaskWait(0.05)
+                    PCall(Mouse1Up)
+                end)
+                return true
+            end
+        end
+
+        local Mouse1Click = mouse1click
+        if Type(Mouse1Click) == "function" then
+            if PCall(Mouse1Click) then return true end
+        end
+
+        if Type(Tool.Activate) == "function" then
+            if PCall(Tool.Activate, Tool) then
+                if Type(Tool.Deactivate) == "function" then
+                    TaskSpawn(function()
+                        TaskWait(0.05)
+                        PCall(Tool.Deactivate, Tool)
+                    end)
+                end
+                return true
+            end
+        end
+
+        return false
+    end
+
+    Aimbot.TriggerRenderStepped = function()
+        if not Flags["Assist/Aimbot/Trigger/Enabled"] then TriggerNextTime = 0 return end
+
+        local LocalCache = Cache.LocalPlayer.Caches
+        if not LocalCache then TriggerNextTime = 0 return end
+
+        local LocalHumanoid = LocalCache.Humanoid
+        if not LocalHumanoid or LocalHumanoid.Health <= 0 then TriggerNextTime = 0 return end
+
+        local LocalToolCache = LocalCache.Tool
+        if not LocalToolCache then TriggerNextTime = 0 return end
+
+        local LocalTool = LocalToolCache.Instance
+        if not LocalTool or not LocalTool.Parent then TriggerNextTime = 0 return end
+
+        local Ammo = LocalToolCache.Ammo
+        if Ammo and Ammo.Value <= 0 then TriggerNextTime = 0 return end
+
+        local Camera = Workspace.CurrentCamera
+        if not Camera then TriggerNextTime = 0 return end
+
+        local Enemy, HitPart
+        if Aimbot.Target and Aimbot.HitPart and Aimbot.HitPart.Parent then
+            Enemy, HitPart = Aimbot.Target, Aimbot.HitPart
+        else
+            local MousePos = GetMouseLocation(UserInputService)
+            local Flag_Hitboxes = Flags["Assist/Aimbot/Hitboxes"]
+            -- Aimbot.Select FOV radius = FieldOfView * 4 px; 2 => 8px around the cursor.
+            Enemy, HitPart = Aimbot.Select(Camera, MousePos, false, 2, false, Flag_Hitboxes)
+        end
+
+        if not Enemy or not HitPart or not HitPart.Parent then TriggerNextTime = 0 return end
+
+        local Now = OsClock()
+        local Delay = (Flags["Assist/Aimbot/Trigger/Delay"] or 0) / 1000
+
+        if TriggerNextTime == 0 then
+            TriggerNextTime = Now + Delay
+            return
+        end
+
+        if Now < TriggerNextTime then return end
+
+        local FireRate = LocalToolCache.Config and LocalToolCache.Config.FireRate
+        local MinInterval = (FireRate and FireRate > 0) and (1 / FireRate) or 0.1
+        TriggerNextTime = Now + MathMax(Delay, MinInterval)
+
+        Aimbot.TriggerClick(LocalTool)
+    end
+
+    Aimbot.AimlineRender = function()
+        if not Aimline then return end
+
+        if not Flags["Assist/Visualization/Aimline/Enabled"] then
+            if Aimline.Visible then Aimline.Visible = false end
+            return
+        end
+
+        local Camera = Workspace.CurrentCamera
+        if not Camera then
+            if Aimline.Visible then Aimline.Visible = false end
+            return
+        end
+
+        local TargetPosition
+        if Aimbot.Target and Aimbot.HitPart and Aimbot.HitPart.Parent then
+            TargetPosition = Aimbot.HitPart.Position
+        else
+            local Target = Targeting.Target
+            if Target and Target.Parent then
+                local TargetCache = Cache.Players.Caches[Target.UserId]
+                local TargetPart = TargetCache and (TargetCache.Head or TargetCache.RootPart)
+                if TargetPart then TargetPosition = TargetPart.Position end
+            end
+        end
+
+        if not TargetPosition then
+            if Aimline.Visible then Aimline.Visible = false end
+            return
+        end
+
+        local ScreenPosition, OnScreen = Camera:WorldToViewportPoint(TargetPosition)
+        if not OnScreen then
+            if Aimline.Visible then Aimline.Visible = false end
+            return
+        end
+
+        local Color = Flags["Assist/Visualization/Aimline/Color"]
+        local Thickness = Flags["Assist/Visualization/Aimline/Thickness"]
+        local MousePos = GetMouseLocation(UserInputService)
+
+        Aimline.From = MousePos
+        Aimline.To = Vector2New(ScreenPosition.X, ScreenPosition.Y)
+        Aimline.Color = Color and Color.Color or Color3New(1, 1, 1)
+        Aimline.Thickness = Thickness or 1
+        Aimline.Visible = true
+    end
+
     Aimbot.Init = function()
+        Aimline = Utility.Drawing.Create("Line", {
+            Visible = false,
+            Color = Color3New(1, 1, 1),
+            Thickness = 1,
+            Transparency = 1,
+            From = Vector2Zero,
+            To = Vector2Zero,
+        })
+
         Utility.Connection.Add("Aimbot/Run", RenderStepped, Aimbot.RenderStepped)
+        Utility.Connection.Add("Aimbot/Trigger", RenderStepped, Aimbot.TriggerRenderStepped)
+        Utility.Connection.Add("Aimbot/Aimline", DrawingGetPaint(1), Aimbot.AimlineRender)
     end
 end
 
 do -- Namespaces -> Ragebot
     local ShootEvent, HitEvent, ReloadEvent = Events.Shoot, Events.Hit, Events.Reload
+    local DamageModule = Requires.Damage
+    local DamageCalculate = DamageModule.Calculate
+    local RaycastOptions = { type = "g" }
 
     local ShootAction = "FDS9I83"
     local HitAction = IsCriminality and "🧈" or "🍯"
@@ -9293,12 +10640,12 @@ do -- Namespaces -> Ragebot
     RaycastingParams.FilterType = Enum.RaycastFilterType.Exclude
     RaycastingParams.IgnoreWater = true
 
+    local RandomKeyChars = table.create(30)
     local RandomKey = function()
-        local NewString = ""
-        for _ = 1, 30 do
-            NewString = NewString .. StringChar(MathRandom(65, 122))
+        for Index = 1, 30 do
+            RandomKeyChars[Index] = StringChar(MathRandom(65, 122))
         end
-        return NewString
+        return TableConcat(RandomKeyChars)
     end
 
     do -- Namespaces -> Ragebot -> Cache
@@ -9335,12 +10682,21 @@ do -- Namespaces -> Ragebot
 
             local LocalTolerance = Flags["Combat/Ragebot/Cache/Local/Tolerance"]
             local EnemyTolerance = Flags["Combat/Ragebot/Cache/Enemy/Tolerance"]
+            local LocalToleranceSq = LocalTolerance * LocalTolerance
+            local EnemyToleranceSq = EnemyTolerance * EnemyTolerance
 
             for i = #TargetEntries, 1, -1 do
                 local Entry = TargetEntries[i]
 
-                if (Origin - Entry.Origin).Magnitude > LocalTolerance then continue end
-                if (HitPosition - Entry.HitPosition).Magnitude > EnemyTolerance then continue end
+                local OriginX = Origin.X - Entry.Origin.X
+                local OriginY = Origin.Y - Entry.Origin.Y
+                local OriginZ = Origin.Z - Entry.Origin.Z
+                if OriginX * OriginX + OriginY * OriginY + OriginZ * OriginZ > LocalToleranceSq then continue end
+
+                local HitX = HitPosition.X - Entry.HitPosition.X
+                local HitY = HitPosition.Y - Entry.HitPosition.Y
+                local HitZ = HitPosition.Z - Entry.HitPosition.Z
+                if HitX * HitX + HitY * HitY + HitZ * HitZ > EnemyToleranceSq then continue end
 
                 return Entry.ResultOrigin, Entry.ResultHitPosition
             end
@@ -9474,22 +10830,18 @@ do -- Namespaces -> Ragebot
         local FloorCount = MathMax(MathFloor(PerMode), 1)
         local CeilCount = MathCeil(PerMode)
 
-        local GetCount = function(Name)
-            return (Priority == Name) and CeilCount or FloorCount
-        end
-
         --
 
         if RandomMethod then
-            Ragebot.GetRandomPositions(Positions, Position, GetCount("Random"), Radius)
+            Ragebot.GetRandomPositions(Positions, Position, Priority == "Random" and CeilCount or FloorCount, Radius)
         end
 
         if SphereMethod then
-            Ragebot.GetSpherePositions(Positions, Position, GetCount("Sphere"), Radius)
+            Ragebot.GetSpherePositions(Positions, Position, Priority == "Sphere" and CeilCount or FloorCount, Radius)
         end
 
         if ShellMethod then
-            Ragebot.GetShellPositions(Positions, Position, GetCount("Shell"), ShellMinRadius, Radius)
+            Ragebot.GetShellPositions(Positions, Position, Priority == "Shell" and CeilCount or FloorCount, ShellMinRadius, Radius)
         end
 
         return Positions
@@ -9521,9 +10873,32 @@ do -- Namespaces -> Ragebot
         return Max and Range * 1.25 or Range
     end
 
+    local GunStatsCache = setmetatable({}, { __mode = "k" })
+
+    local function GetGunStats(GunConfig: table)
+        local Stats = GunStatsCache[GunConfig]
+        if Stats then return Stats end
+
+        local Range = GunConfig.Range
+        local ReloadTime = GunConfig.ReloadTime
+        if Type(ReloadTime) ~= "number" or ReloadTime <= 0 then ReloadTime = 1 end
+
+        Stats = {
+            Range = Range,
+            MaxRange = Range and Range * 1.25 or Range,
+            BulletsPerShot = GunConfig.BulletsPerShot,
+            FireRateNormal = Ragebot.GetFireRate(GunConfig, false),
+            FireRateRapid = Ragebot.GetFireRate(GunConfig, true),
+            ReloadTime = ReloadTime,
+        }
+        GunStatsCache[GunConfig] = Stats
+
+        return Stats
+    end
+
     local IgnoreListScratch = {}
 
-    Ragebot.CheckWallHit = function(Origin: Vector3, HitPosition: Vector3, HitPart: BasePart)
+    Ragebot.CheckWallHit = function(Origin: Vector3, HitPosition: Vector3, HitPart: BasePart, IgnoreFilterParts: boolean, UseRaycastWallCheck: boolean)
         local Direction = HitPosition - Origin
         local Magnitude = Direction.Magnitude
 
@@ -9533,14 +10908,16 @@ do -- Namespaces -> Ragebot
         IgnoreList[2] = Workspace.CurrentCamera
         IgnoreList[3] = Folders.Debris
         IgnoreList[4] = Folders.Characters
-        if Flags["Combat/Ragebot/IgnoreFilterParts"] then
+        if IgnoreFilterParts == nil then IgnoreFilterParts = Flags["Combat/Ragebot/IgnoreFilterParts"] end
+        if IgnoreFilterParts then
             IgnoreList[5] = Folders.FilterParts
         end
 
         local DirectionUnit = Direction.Unit
         local Magnitude2, MaxMagnitude
 
-        if Flags["Combat/Ragebot/UseRaycastWallCheck"] then
+        if UseRaycastWallCheck == nil then UseRaycastWallCheck = Flags["Combat/Ragebot/UseRaycastWallCheck"] end
+        if UseRaycastWallCheck then
 
             local Result = Ragebot.Raycasting(Origin, DirectionUnit * Magnitude, IgnoreList)
 
@@ -9548,7 +10925,7 @@ do -- Namespaces -> Ragebot
             Magnitude2 = MathMin((EndPosition - HitPosition).Magnitude, Magnitude)
         else
             local Ray = RayNew(Origin, DirectionUnit * Magnitude)
-            local Object, EndPosition, Normal = Requires.RayHandler.CastRay(Ray, IgnoreList, {type = "g"})
+            local Object, EndPosition, Normal = Requires.RayHandler.CastRay(Ray, IgnoreList, RaycastOptions)
 
             Magnitude2 = MathMin((EndPosition - HitPosition).Magnitude, Magnitude)
         end
@@ -9557,15 +10934,21 @@ do -- Namespaces -> Ragebot
         return Magnitude2 < MaxMagnitude
     end
 
-    Ragebot.IsValidShoot = function(Weapon: Tool, HitPart: BasePart, OriginPart: BasePart, GunConfig: table, Origin: Vector3, HitPosition: Vector3)
+    Ragebot.IsValidShoot = function(Weapon: Tool, HitPart: BasePart, OriginPart: BasePart, GunConfig: table, Origin: Vector3, HitPosition: Vector3, Stats: table)
         if not Weapon or not HitPart or not OriginPart or not GunConfig or not Origin or not HitPosition then return false end
 
-        local MaxRange = Ragebot.GetRange(GunConfig, true)
+        Stats = Stats or GunStatsCache[GunConfig] or GetGunStats(GunConfig)
+        local MaxRange = Stats.MaxRange
         if not MaxRange then return end
+        if MaxRange < 0 then return false end
 
-        if (HitPosition - OriginPart.Position).Magnitude > MaxRange then return false end
+        local OriginPosition = OriginPart.Position
+        local DeltaX = HitPosition.X - OriginPosition.X
+        local DeltaY = HitPosition.Y - OriginPosition.Y
+        local DeltaZ = HitPosition.Z - OriginPosition.Z
+        if DeltaX * DeltaX + DeltaY * DeltaY + DeltaZ * DeltaZ > MaxRange * MaxRange then return false end
 
-        local HitDamage = Requires.Damage:Calculate(Weapon, HitPart, Origin, HitPosition, GunConfig)
+        local HitDamage = DamageCalculate(DamageModule, Weapon, HitPart, Origin, HitPosition, GunConfig)
         if HitDamage <= 0 then return false end
 
         return true
@@ -9589,7 +10972,7 @@ do -- Namespaces -> Ragebot
         end
 
         if Flags["Visuals/Notify/Hit/Enabled"] then
-            local Damage = Requires.Damage:Calculate(Tool, EnemyHitPart, Origin, HitPosition, GunConfig)
+            local Damage = DamageCalculate(DamageModule, Tool, EnemyHitPart, Origin, HitPosition, GunConfig)
 
             TaskSpawn(Visual.Notify, "Hit", PlayerName, LocalTool and LocalTool.Name, EnemyHitPart, Damage, ViaCache)
         end
@@ -9601,6 +10984,7 @@ do -- Namespaces -> Ragebot
 
     Ragebot.Shoot = function(Tool: Tool, GunConfig: table, HitPart: BasePart, Origin: Vector3, HitPosition: Vector3, BulletsPerShot: number, FireRate: number, Ammo: Instance, PlayerName: string, ViaCache: boolean)
         if GetServerTimeNow(Workspace) < Ragebot.NextShoot then return end
+        if Ragebot.Reloading or (Visual.ReloadUntil and Visual.ReloadUntil > OsClock()) then return end
         if not Ammo or Ammo.Value <= 0 then return end
 
         local ShootCode = RandomKey() .. "0"
@@ -9636,8 +11020,9 @@ do -- Namespaces -> Ragebot
 
     Ragebot.NextReload = 0
 
-    local function TryReloadTool(Tool: Tool, GunConfig: table)
+    local function TryReloadTool(Tool: Tool, GunConfig: table, StoredAmmo: Instance)
         if Ragebot.Reloading then return end
+        if StoredAmmo and Type(StoredAmmo.Value) == "number" and StoredAmmo.Value <= 0 then return end
 
         local Now = GetServerTimeNow(Workspace)
         if Now < Ragebot.NextReload then return end
@@ -9645,32 +11030,52 @@ do -- Namespaces -> Ragebot
         local ReloadTime = (GunConfig and GunConfig.ReloadTime) or 1
         if Type(ReloadTime) ~= "number" or ReloadTime <= 0 then ReloadTime = 1 end
 
-        local StartToken = Ragebot.GetGunToken()
-        if not StartToken then return end
-
-        Ragebot.Reloading = true
-        Ragebot.NextReload = Now + ReloadTime + 0.6
-
-        TaskSpawn(function()
-            PCall(ReloadEvent.FireServer, ReloadEvent, StartToken, "STZNRD", Tool, MathRandom(), nil)
-            TaskWait(ReloadTime + 0.15)
-            local EndToken = Ragebot.GetGunToken()
-            if EndToken then
-                PCall(ReloadEvent.FireServer, ReloadEvent, EndToken, ReloadAction, Tool, nil, nil)
+        -- Drive the game's own client Reload() through MobileControls.InputEvent ("gun_reload").
+        -- Sending STZNRD/KLWE89U0 manually bypassed the Gun state machine, never refilled local
+        -- Ammo/StoredAmmo and spammed illegal reload packets every ~3s, which triggered Error 291.
+        local MobileControls = Ragebot.MobileControls
+        if not MobileControls then
+            local OK, Module = PCall(function()
+                local Client = FindFirstChild(Folders.NewModules, "Client")
+                local Services = Client and FindFirstChild(Client, "Services")
+                local MC = Services and FindFirstChild(Services, "MobileControls")
+                return MC and Require(MC)
+            end)
+            if OK and Type(Module) == "table" and Type(Module.FireToggle) == "function" then
+                MobileControls = Module
+                Ragebot.MobileControls = Module
+            else
+                MobileControls = nil
             end
-            Ragebot.Reloading = false
-        end)
+        end
+
+        Ragebot.NextReload = Now + ReloadTime + 0.8
+        if MobileControls and Type(MobileControls.FireToggle) == "function" then
+            Ragebot.Reloading = true
+            PCall(MobileControls.FireToggle, "gun_reload", true)
+            TaskSpawn(function()
+                TaskWait(ReloadTime + 0.8)
+                Ragebot.Reloading = false
+            end)
+        end
     end
+
+    local TargetPlayers = {}
+    Ragebot.TargetPlayers = TargetPlayers
+    Ragebot.TargetPlayersDirty = true
 
     Ragebot.RenderStepped = function(DeltaTime: number)
         if not Flags["Combat/Ragebot/Enabled"] or not Flags["Combat/Ragebot/Keybind"].Toggled then return end
 
         if GetServerTimeNow(Workspace) < Ragebot.NextShoot then return end
+        if Ragebot.Reloading or (Visual.ReloadUntil and Visual.ReloadUntil > OsClock()) then return end
 
-        for UserId, EnemyData in Ragebot.Enemies do
-            local Enemy = EnemyData.Enemy
-            if not Enemy or not Enemy.Parent then
-                Ragebot.Enemies[UserId] = nil
+        if next(Ragebot.Enemies) then
+            for UserId, EnemyData in Ragebot.Enemies do
+                local Enemy = EnemyData.Enemy
+                if not Enemy or not Enemy.Parent then
+                    Ragebot.Enemies[UserId] = nil
+                end
             end
         end
 
@@ -9702,6 +11107,8 @@ do -- Namespaces -> Ragebot
         local Flag_EnemyMinRadius = Flags["Combat/Ragebot/Enemy/MinRadius"]
         local Flag_EnemyRadius = Flags["Combat/Ragebot/Enemy/Radius"]
         local Flag_EnemyScans = Flags["Combat/Ragebot/Enemy/Scans"]
+        local Flag_IgnoreFilterParts = Flags["Combat/Ragebot/IgnoreFilterParts"]
+        local Flag_UseRaycastWallCheck = Flags["Combat/Ragebot/UseRaycastWallCheck"]
 
         -- Local
         local LocalCache = Cache.LocalPlayer.Caches
@@ -9720,32 +11127,46 @@ do -- Namespaces -> Ragebot
         if not Ammo then return end
 
         if Ammo.Value <= 0 then
-            TryReloadTool(LocalTool, GunConfig)
+            TryReloadTool(LocalTool, GunConfig, LocalToolCache.StoredAmmo)
             return
         end
 
         local LocalRootPart = LocalCache.RootPart
         if not LocalRootPart then return end
 
-        local BulletsPerShot = GunConfig.BulletsPerShot
-        local FireRate = Ragebot.GetFireRate(GunConfig, Flag_RapidFire)
+        local Stats = GetGunStats(GunConfig)
+        local MaxRange = Stats.MaxRange
+        if not MaxRange then return end
+        local BulletsPerShot = Stats.BulletsPerShot
+        local FireRate = Stats.FireRateNormal
+        if Flag_RapidFire then FireRate = Stats.FireRateRapid end
 
-        -- Targets: one GetPlayers pass
-        local Targets = Ragebot.ScratchTargets
-        if not Targets then Targets = {} Ragebot.ScratchTargets = Targets end
-        TableClear(Targets)
+        local IsValidShoot = Ragebot.IsValidShoot
+        local CheckWallHit = Ragebot.CheckWallHit
+        local Shoot = Ragebot.Shoot
+        local GetCategory = Utility.Player.GetCategory
+
+        -- Targets: event-maintained player list
+        local Targets
         if Flag_ManualTarget then
             local ManualTarget = Targeting.Target
             if not ManualTarget or not ManualTarget.UserId then return end
+            Targets = Ragebot.ScratchTargets
+            if not Targets then Targets = {} Ragebot.ScratchTargets = Targets end
             Targets[1] = ManualTarget
         else
-            local PlayerList = GetPlayers(Players)
-            for Index = 1, #PlayerList do
-                local Player = PlayerList[Index]
-                if Player and Player ~= LocalPlayer then
-                    Targets[#Targets + 1] = Player
+            if Ragebot.TargetPlayersDirty then
+                TableClear(TargetPlayers)
+                local PlayerList = GetPlayers(Players)
+                for PlayerIndex = 1, #PlayerList do
+                    local Player = PlayerList[PlayerIndex]
+                    if Player and Player ~= LocalPlayer then
+                        TargetPlayers[#TargetPlayers + 1] = Player
+                    end
                 end
+                Ragebot.TargetPlayersDirty = false
             end
+            Targets = TargetPlayers
         end
 
         -- Reusable scan buffers
@@ -9754,14 +11175,17 @@ do -- Namespaces -> Ragebot
         if not Origins then Origins = {} Ragebot.ScratchOrigins = Origins end
         if not HitPositions then HitPositions = {} Ragebot.ScratchHitPositions = HitPositions end
 
+        local EnemyScanRadius = Flag_EnemyRadius or 0
+        local MaxReach = MaxRange + EnemyScanRadius
+        local MaxReachSq = MaxReach * MaxReach
+
         -- Loop
         for Index = 1, #Targets do
             local Player = Targets[Index]
             if Ammo.Value <= 0 then break end
-            if GetServerTimeNow(Workspace) < Ragebot.NextShoot then break end
 
             -- Enemy
-            local EnemyPriority = Utility.Player.GetCategory(Player, true)
+            local EnemyPriority = GetCategory(Player, true)
             if Flag_EnemiesOnly and EnemyPriority ~= "Enemy" then continue end
             if not Flag_TargetFrinedly and EnemyPriority == "Friendly" then continue end
 
@@ -9820,14 +11244,21 @@ do -- Namespaces -> Ragebot
                 local OriginPartPos = LocalRootPart.Position
                 local HitPartPos = EnemyHitPart.Position
 
+                -- Exact range prefilter: no scan hit inside Flag_EnemyRadius of HitPartPos can pass MaxRange
+                if MaxReach < 0 then continue end
+                local RangeDeltaX = HitPartPos.X - OriginPartPos.X
+                local RangeDeltaY = HitPartPos.Y - OriginPartPos.Y
+                local RangeDeltaZ = HitPartPos.Z - OriginPartPos.Z
+                if RangeDeltaX * RangeDeltaX + RangeDeltaY * RangeDeltaY + RangeDeltaZ * RangeDeltaZ > MaxReachSq then continue end
+
                 -- Cache
                 if Flag_Cache then
                     local CachedOrigin, CachedHit = Ragebot.Cache.Get(EnemyUserId, OriginPartPos, HitPartPos)
                     if CachedOrigin and CachedHit then
-                        if Ragebot.IsValidShoot(LocalTool, EnemyHitPart, LocalRootPart, GunConfig, CachedOrigin, CachedHit)
-                            and Ragebot.CheckWallHit(CachedOrigin, CachedHit, EnemyHitPart)
+                        if IsValidShoot(LocalTool, EnemyHitPart, LocalRootPart, GunConfig, CachedOrigin, CachedHit, Stats)
+                            and CheckWallHit(CachedOrigin, CachedHit, EnemyHitPart, Flag_IgnoreFilterParts, Flag_UseRaycastWallCheck)
                         then
-                            Ragebot.Shoot(LocalTool, GunConfig, EnemyHitPart, CachedOrigin, CachedHit, BulletsPerShot, FireRate, Ammo, EnemyName, true)
+                            Shoot(LocalTool, GunConfig, EnemyHitPart, CachedOrigin, CachedHit, BulletsPerShot, FireRate, Ammo, EnemyName, true)
                             HasShot = true
                             break
                         else
@@ -9838,14 +11269,14 @@ do -- Namespaces -> Ragebot
 
                 -- Direct Shot
                 if not Flag_ForceGetPoints then
-                    if Ragebot.IsValidShoot(LocalTool, EnemyHitPart, LocalRootPart, GunConfig, OriginPartPos, HitPartPos)
-                        and Ragebot.CheckWallHit(OriginPartPos, HitPartPos, EnemyHitPart)
+                    if IsValidShoot(LocalTool, EnemyHitPart, LocalRootPart, GunConfig, OriginPartPos, HitPartPos, Stats)
+                        and CheckWallHit(OriginPartPos, HitPartPos, EnemyHitPart, Flag_IgnoreFilterParts, Flag_UseRaycastWallCheck)
                     then
                         if Flag_Cache then
                             Ragebot.Cache.Insert(EnemyUserId, OriginPartPos, HitPartPos, OriginPartPos, HitPartPos)
                         end
 
-                        Ragebot.Shoot(LocalTool, GunConfig, EnemyHitPart, OriginPartPos, HitPartPos, BulletsPerShot, FireRate, Ammo, EnemyName, false)
+                        Shoot(LocalTool, GunConfig, EnemyHitPart, OriginPartPos, HitPartPos, BulletsPerShot, FireRate, Ammo, EnemyName, false)
                         return
                     end
                 end
@@ -9861,8 +11292,8 @@ do -- Namespaces -> Ragebot
 
                 for _, Origin in Origins do
                     for _, HitPosition in HitPositions do
-                        if not Ragebot.IsValidShoot(LocalTool, EnemyHitPart, LocalRootPart, GunConfig, Origin, HitPosition) then continue end
-                        if not Ragebot.CheckWallHit(Origin, HitPosition, EnemyHitPart) then continue end
+                        if not IsValidShoot(LocalTool, EnemyHitPart, LocalRootPart, GunConfig, Origin, HitPosition, Stats) then continue end
+                        if not CheckWallHit(Origin, HitPosition, EnemyHitPart, Flag_IgnoreFilterParts, Flag_UseRaycastWallCheck) then continue end
 
                         NewOrigin = Origin
                         NewHitPosition = HitPosition
@@ -9879,7 +11310,7 @@ do -- Namespaces -> Ragebot
                     Ragebot.Cache.Insert(EnemyUserId, OriginPartPos, HitPartPos, NewOrigin, NewHitPosition)
                 end
 
-                Ragebot.Shoot(LocalTool, GunConfig, EnemyHitPart, NewOrigin, NewHitPosition, BulletsPerShot, FireRate, Ammo, EnemyName, false)
+                Shoot(LocalTool, GunConfig, EnemyHitPart, NewOrigin, NewHitPosition, BulletsPerShot, FireRate, Ammo, EnemyName, false)
                 HasShot = true
                 break
             end
@@ -9889,13 +11320,145 @@ do -- Namespaces -> Ragebot
     end
 
     Ragebot.Init = function()
+        Utility.Connection.Add("Ragebot/PlayerAdded", Players.PlayerAdded, function()
+            Ragebot.TargetPlayersDirty = true
+            TableClear(TargetPlayers)
+        end)
+
+        Utility.Connection.Add("Ragebot/PlayerRemoving", Players.PlayerRemoving, function()
+            Ragebot.TargetPlayersDirty = true
+            TableClear(TargetPlayers)
+        end)
+
         Utility.Connection.Add("Ragebot/Run", RenderStepped, Ragebot.RenderStepped)
     end
 end
 
-do -- Namespaces -> Targeting
-    Targeting.GetClosest = function(Origin: string)
+do -- Namespaces -> Meleebot
+    -- Melee.luau:87-91 token salt S2 = 81919; :1547 swing InvokeServer; :2029 attack FireServer.
+    local SwingInvokeAction = "43TRFWX"
+    local AttackAction = "2389ZFX34"
+
+    local MeleeRemote = Events.MeleeRemote
+    local MeleeHit = Events.MeleeHit
+    local MeleeHitFireServer = MeleeHit.FireServer
+    local MeleeRemoteInvokeServer = MeleeRemote.InvokeServer
+
+    Meleebot.NextSwing = 0
+    Meleebot.LastSwing = 0
+
+    Meleebot.Select = function(MaxDistance: number)
         local ClosestDistance = MathHuge
+        local ClosestPlayer = nil
+        local ClosestPart = nil
+
+        local LocalCache = Cache.LocalPlayer.Caches
+        local LocalRootPart = LocalCache and LocalCache.RootPart
+        if not LocalRootPart then return nil end
+
+        for _, EnemyCache in Cache.Players.Caches do
+            if not EnemyCache then continue end
+
+            local Player = EnemyCache.Instance
+            if not Player or Player == LocalPlayer then continue end
+
+            local Humanoid = EnemyCache.Humanoid
+            if not Humanoid or Humanoid.Health <= 0 then continue end
+            if EnemyCache.ForceField then continue end
+            if Utility.Player.GetCategory(Player, true) == "Friendly" then continue end
+
+            local RootPart = EnemyCache.RootPart
+            if not RootPart then continue end
+
+            local Distance = (RootPart.Position - LocalRootPart.Position).Magnitude
+            if Distance > MaxDistance or Distance >= ClosestDistance then continue end
+
+            local Parts = EnemyCache.Parts
+            local HitPart = (Parts and (Parts.Head or Parts.Torso)) or EnemyCache.Head or RootPart
+
+            ClosestDistance = Distance
+            ClosestPlayer = Player
+            ClosestPart = HitPart
+        end
+
+        return ClosestPlayer, ClosestPart
+    end
+
+    Meleebot.RenderStepped = function()
+        if not Flags["Combat/Meleebot/Enabled"] or not Flags["Combat/Meleebot/Keybind"].Toggled then return end
+
+        local Now = Tick()
+        if Now < Meleebot.NextSwing then return end
+
+        local LocalCache = Cache.LocalPlayer.Caches
+        if not LocalCache then return end
+
+        local LocalCharacter = LocalCache.Character
+        if not LocalCharacter then return end
+
+        local LocalHumanoid = LocalCache.Humanoid
+        if not LocalHumanoid or LocalHumanoid.Health <= 0 then return end
+
+        local Downed = LocalCache.Downed
+        if Downed and Downed.Value then return end
+
+        local LocalToolCache = LocalCache.Tool
+        if not LocalToolCache then return end
+
+        local Tool = LocalToolCache.Instance
+        local Config = LocalToolCache.Config
+        if not Tool or Tool.Parent ~= LocalCharacter then return end
+        if Type(Config) ~= "table" or Type(Config.Mains) ~= "table" or Type(Config.Mains.S1) ~= "table" then return end
+        if not Config.Mains.S1.Hitter then return end
+
+        if GetAttribute(Tool, "CantSwing_") or GetAttribute(Tool, "_USAGEDISABLED") then return end
+
+        local MaxDistance = Flags["Combat/Meleebot/MaxDistance"] or 12
+        local Enemy, HitPart = Meleebot.Select(MaxDistance)
+        if not Enemy or not HitPart or not HitPart.Parent then return end
+
+        local Token = Ragebot.GetMeleeToken()
+        if not Token then return end
+
+        local TimeSinceLastSwing = Now - (Meleebot.LastSwing or 0)
+        Meleebot.NextSwing = Now + 0.55
+
+        -- InvokeServer("🍞", token, tool, "43TRFWX", "Normal", timeSinceLastSwing, pingSync, lastHit, nil)
+        local Success, SwingId, Stage = PCall(MeleeRemoteInvokeServer, MeleeRemote, "🍞", Token, Tool, SwingInvokeAction, "Normal", TimeSinceLastSwing, false, false, nil)
+        if not Success or not SwingId or not Stage then return end
+
+        local SwingConfig = Config.Mains["S" .. tostring(Stage)] or Config.Mains.S1
+        local Hitter = SwingConfig and SwingConfig.Hitter
+        if not Hitter then return end
+
+        local HitterPart
+        if Hitter[1] == "Tool" then
+            HitterPart = FindFirstChild(Tool, Hitter[2])
+        elseif Hitter[1] == "Char" then
+            HitterPart = FindFirstChild(LocalCharacter, Hitter[2])
+        end
+
+        if not HitterPart then return end
+
+        Meleebot.LastSwing = Now
+        Meleebot.NextSwing = Now + (SwingConfig.DebounceTime or 0.55)
+
+        local HitToken = Ragebot.GetMeleeToken() or Token
+        -- FireServer("🍞", token, tool, "2389ZFX34", swingId, active, hitterPart, hitPart)
+        PCall(MeleeHitFireServer, MeleeHit, "🍞", HitToken, Tool, AttackAction, SwingId, true, HitterPart, HitPart)
+    end
+
+    Meleebot.Init = function()
+        Utility.Connection.Add("Meleebot/Run", RenderStepped, Meleebot.RenderStepped)
+    end
+end
+
+do -- Namespaces -> Targeting
+    local LastTargetScan = 0
+    local TargetScanInterval = 0.025
+
+    Targeting.GetClosest = function(Origin: string)
+        local ClosestDistanceSq = MathHuge
         local ClosestPlayer = nil
 
         local LocalCache = Cache.LocalPlayer.Caches
@@ -9908,8 +11471,12 @@ do -- Namespaces -> Targeting
         if not Camera then return end
 
         local MousePos = GetMouseLocation(UserInputService)
+        local MouseX, MouseY = MousePos.X, MousePos.Y
+        local LocalRootPosition = LocalRootPart.Position
+        local UseDistance = Origin == "Distance"
+        local Caches = Cache.Players.Caches
 
-        for _, EnemyCache in Cache.Players.Caches do
+        for _, EnemyCache in Caches do
             if not EnemyCache then continue end
 
             local Player = EnemyCache.Instance
@@ -9925,21 +11492,25 @@ do -- Namespaces -> Targeting
             local Head = EnemyCache.Head
             if not Head then continue end
 
-            local Distance
+            local DistanceSq
 
-            if Origin == "Distance" then
-                Distance = (RootPart.Position - LocalRootPart.Position).Magnitude
+            if UseDistance then
+                local RootPosition = RootPart.Position
+                local DeltaX = RootPosition.X - LocalRootPosition.X
+                local DeltaY = RootPosition.Y - LocalRootPosition.Y
+                local DeltaZ = RootPosition.Z - LocalRootPosition.Z
+                DistanceSq = DeltaX * DeltaX + DeltaY * DeltaY + DeltaZ * DeltaZ
             else
-                if not Camera then continue end
-
                 local HeadScreen, OnScreen = Camera:WorldToViewportPoint(Head.Position)
                 if not OnScreen then continue end
 
-                Distance = (Vector2New(HeadScreen.X, HeadScreen.Y) - MousePos).Magnitude
+                local DeltaX = HeadScreen.X - MouseX
+                local DeltaY = HeadScreen.Y - MouseY
+                DistanceSq = DeltaX * DeltaX + DeltaY * DeltaY
             end
 
-            if Distance < ClosestDistance then
-                ClosestDistance = Distance
+            if DistanceSq < ClosestDistanceSq then
+                ClosestDistanceSq = DistanceSq
                 ClosestPlayer = Player
             end
         end
@@ -9960,6 +11531,10 @@ do -- Namespaces -> Targeting
         local Flag_Sticky = Flags["Combat/Targeting/Sticky"]
 
         if Flag_Sticky and Targeting.Target then return end
+
+        local Now = OsClock()
+        if Now - LastTargetScan < TargetScanInterval then return end
+        LastTargetScan = Now
 
         local Target = Targeting.GetClosest(Flag_Origin)
         if not Target then return end
@@ -10015,7 +11590,7 @@ do -- Namespaces -> Menu
 
                     AimbotSection:Slider({Name = "Speed", Flag = "Assist/Aimbot/Speed", Min = 0, Max = 5, Default = 0.30, Decimals = 0.01, Suffix = ""})
 
-                    AimbotSection:Slider({Name = "Field of view", Flag = "Assist/Aimbot/FieldOfView", Min = 0, Max = 360, Default = 50, Decimals = 1, Suffix = "°"})
+                    AimbotSection:Slider({Name = "Field of view", Flag = "Assist/Aimbot/FieldOfView", Min = 0, Max = 360, Default = 50, Decimals = 1, Suffix = "掳"})
                     AimbotSection:Toggle({Name = "Dynamic Fov", Flag = "Assist/Aimbot/FieldOfView/Dynamic"})
 
                     AimbotSection:Dropdown({Name = "Hitboxes", Flag = "Assist/Aimbot/Hitboxes", Items = { "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }, Multi = true})
@@ -10031,11 +11606,11 @@ do -- Namespaces -> Menu
                     ModifiersSection:Toggle({Name = "Recoil reduction", Flag = "Assist/Modifiers/Recoil/Enabled", Callback = Misc.Callback.Recoil})
                     ModifiersSection:Slider({Name = nil, Flag = "Assist/Modifiers/Recoil/Percent", Min = 0, Max = 100, Default = 100, Decimals = 1, Suffix = "%", Callback = Misc.Callback.Recoil})
 
-                    ModifiersSection:Toggle({Name = "Spread reduction", Flag = "Assist/Modifiers/Spread/Enabled"})
-                    ModifiersSection:Slider({Name = nil, Flag = "Assist/Modifiers/Spread/Percent", Min = 0, Max = 100, Default = 100, Decimals = 1, Suffix = "%"})
+                    ModifiersSection:Toggle({Name = "Spread reduction", Flag = "Assist/Modifiers/Spread/Enabled", Callback = Misc.Callback.Spread})
+                    ModifiersSection:Slider({Name = nil, Flag = "Assist/Modifiers/Spread/Percent", Min = 0, Max = 100, Default = 100, Decimals = 1, Suffix = "%", Callback = Misc.Callback.Spread})
 
-                    ModifiersSection:Toggle({Name = "Firerate multiplier", Flag = "Assist/Modifiers/FireRate/Enabled"})
-                    ModifiersSection:Slider({Name = nil, Flag = "Assist/Modifiers/FireRate/Percent", Min = 0, Max = 100, Default = 100, Decimals = 1, Suffix = "%"})
+                    ModifiersSection:Toggle({Name = "Firerate multiplier", Flag = "Assist/Modifiers/FireRate/Enabled", Callback = Misc.Callback.FireRate})
+                    ModifiersSection:Slider({Name = nil, Flag = "Assist/Modifiers/FireRate/Percent", Min = 0, Max = 100, Default = 100, Decimals = 1, Suffix = "%", Callback = Misc.Callback.FireRate})
                 end
 
                 do -- Menu -> Assist Page -> Visualization Section
@@ -10318,11 +11893,11 @@ do -- Namespaces -> Menu
                     CameraSection:Slider({Name = "y", Flag = "Misc/Camera/AspectRatio/Fov/Y", Min = 1, Max = 120, Default = 100, Decimals = 1, Suffix = "y"})
 
                     CameraSection:Toggle({Name = "Field of view", Flag = "Misc/Camera/FieldOfView/Enabled", Callback = Misc.Callback.FieldOfView})
-                    CameraSection:Slider({Name = nil, Flag = "Misc/Camera/FieldOfView/Fov", Min = 1, Max = 120, Default = 70, Decimals = 1, Suffix = "°", Callback = Misc.Callback.FieldOfView})
+                    CameraSection:Slider({Name = nil, Flag = "Misc/Camera/FieldOfView/Fov", Min = 1, Max = 120, Default = 70, Decimals = 1, Suffix = "掳", Callback = Misc.Callback.FieldOfView})
 
                     CameraSection:Toggle({Name = "Zoom", Flag = "Misc/Camera/Zoom/Enabled", Callback = Misc.Callback.FieldOfView})
                     :Keybind({Name = "Zoom", Flag = "Misc/Camera/Zoom/Keybind", Default = "None", Callback = Misc.Callback.FieldOfView})
-                    CameraSection:Slider({Name = nil, Flag = "Misc/Camera/Zoom/Fov", Min = 1, Max = 120, Default = 30, Decimals = 1, Suffix = "°", Callback = Misc.Callback.FieldOfView})
+                    CameraSection:Slider({Name = nil, Flag = "Misc/Camera/Zoom/Fov", Min = 1, Max = 120, Default = 30, Decimals = 1, Suffix = "掳", Callback = Misc.Callback.FieldOfView})
 
                     CameraSection:Toggle({Name = "Infinite zoom", Flag = "Misc/Camera/InfiniteZoom/Enabled", Callback = Misc.Callback.InfiniteZoom})
                     CameraSection:Toggle({Name = "Free look", Flag = "Misc/Camera/FreeLook/Enabled"})
@@ -10360,17 +11935,17 @@ do -- Namespaces -> Menu
                     do -- Menu -> Misc Page -> Anti Aim -> Tweaking
                         TweakingSection:Toggle({Name = "Neck angles", Flag = "Misc/AntiAim/Neck/Enabled"})
                         TweakingSection:Dropdown({Name = nil, Flag = "Misc/AntiAim/Neck/Angle", Items = { "Zero", "Up", "Down", "NaN", "Custom"}})
-                        TweakingSection:Slider({Name = nil, Flag = "Misc/AntiAim/Neck/Angle/Custom", Min = -90, Max = 90, Default = 0, Decimals = 1, Suffix = "°"})
+                        TweakingSection:Slider({Name = nil, Flag = "Misc/AntiAim/Neck/Angle/Custom", Min = -90, Max = 90, Default = 0, Decimals = 1, Suffix = "掳"})
 
                         TweakingSection:Toggle({Name = "Arms angles", Flag = "Misc/AntiAim/Arms/Enabled"})
                         TweakingSection:Dropdown({Name = nil, Flag = "Misc/AntiAim/Arms/Angle", Items = { "Zero", "Up", "Down", "NaN", "Custom"}})
-                        TweakingSection:Slider({Name = nil, Flag = "Misc/AntiAim/Arms/Angle/Custom", Min = -90, Max = 90, Default = 0, Decimals = 1, Suffix = "°"})
+                        TweakingSection:Slider({Name = nil, Flag = "Misc/AntiAim/Arms/Angle/Custom", Min = -90, Max = 90, Default = 0, Decimals = 1, Suffix = "掳"})
                     end
 
                     do -- Menu -> Misc Page -> Anti Aim -> Character
                         CharacterSection:Toggle({Name = "Character angles", Flag = "Misc/AntiAim/Character/Enabled"})
                         CharacterSection:Dropdown({Name = nil, Flag = "Misc/AntiAim/Character/Angle", Items = { "Zero", "Forward", "Backward", "Left", "Right", "Custom"}})
-                        CharacterSection:Slider({Name = nil, Flag = "Misc/AntiAim/Character/Angle/Custom", Min = -180, Max = 180, Default = 0, Decimals = 1, Suffix = "°"})
+                        CharacterSection:Slider({Name = nil, Flag = "Misc/AntiAim/Character/Angle/Custom", Min = -180, Max = 180, Default = 0, Decimals = 1, Suffix = "掳"})
 
                         CharacterSection:Toggle({Name = "Spinbot", Flag = "Misc/AntiAim/Character/Spinbot/Enabled"})
                         :Keybind({Name = "Spinbot", Flag = "Misc/AntiAim/Character/Spinbot/Keybind", Default = "None"})
@@ -10434,8 +12009,15 @@ do -- Init
             end
         end)
     end
+    local NextDisablerRescan = 0
     Utility.Connection.Add("Disabler/Rescan", LocalPlayer.CharacterAdded, function()
-        if Genv.DisablerVersion ~= 6 then PCall(Disabler.Init) end
+        if Genv.DisablerVersion ~= 6 then
+            local Now = OsClock()
+            if Now >= NextDisablerRescan then
+                NextDisablerRescan = Now + 1
+                PCall(Disabler.Init)
+            end
+        end
     end)
     Visual.Init()
     Cache.Init()
@@ -10445,6 +12027,7 @@ do -- Init
     Movement.Init()
     Aimbot.Init()
     Ragebot.Init()
+    Meleebot.Init()
     ESP.Init()
     Misc.Init()
     Desync.Init()
